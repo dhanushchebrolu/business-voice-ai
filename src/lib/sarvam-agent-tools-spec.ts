@@ -19,6 +19,12 @@
 /** The master the customers are cloned from: always a COMMITTED version, never the draft. */
 export const DEFAULT_MASTER_AGENT_APP_ID = "ClickAI-Mas-002f42d7-604f";
 export const DEFAULT_MASTER_AGENT_VERSION = 2;
+/**
+ * SHA-256 of the instructions committed on that version. When the prompt code changes, this
+ * stays until a new master version is committed in Sarvam and recorded here.
+ */
+export const DEFAULT_MASTER_PROMPT_SHA256 =
+  "e7f595c093f0494e52dcad3ee74bf6060694f36f3ac56aa715f4b12f0370d481";
 
 export const CLICKAI_TOOL_NAMES = [
   "clickai_business_context",

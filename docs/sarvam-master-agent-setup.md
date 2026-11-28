@@ -1,124 +1,105 @@
-# Dedicated Sarvam master agent for ClickAI provisioning: manual setup guide
+# Universal Sarvam master agent: specification and procedure
 
-Verified 2026-11-25 against branch `feature/automated-voice-provisioning` @ `b60b77f` (deployed to
-production as Worker `009eea99`). **Nothing has been created in Sarvam.**
+State on 2026-11-28, from the repository and the build notes. **Nothing here was read back from Sarvam.**
 
-## What the master is (and is not)
+- The master exists: `ClickAI Master (do not deploy)`, id `ClickAI-Mas-002f42d7-604f`, **committed
+  version 2** (2026-11-26). Its draft is version 3 with an empty change. Never deployed, no number, no call.
+- Customers are always cloned from the committed version, never the draft.
+- The release code (`f283458`) defaults to that id and version; it is **not deployed**. The live Worker
+  reads only `SARVAM_MASTER_AGENT_APP_ID`, which is not set in production.
 
-- A **clone source** only. Every customer's agent is a copy of it, then each copy gets that customer's
-  own prompt/tool set/voice/languages/token from the work order. Customer facts (hours, services, FAQs,
-  greeting) are never stored in the agent: ClickAI serves them at call time (`clickai_business_context`).
-- It must stay **unmapped**: no phone number, no deployment, no campaign, no test call, ever.
-  ClickAI also refuses to register the master id as any customer's agent.
-- The package `docs/sarvam-master-agent-package.json` is byte-identical to what
-  `node --experimental-strip-types scripts/print-master-agent-package.mjs https://clickai.in` generates from the
-  branch (checked), and `universal-agent-config.ts`, `sarvam-agent-api.server.ts` and `sarvam-agent-prompt.ts`
-  are unchanged between the previously deployed Worker's commit (`3b8513e`) and `b60b77f`. It contains no
-  customer data, no secrets, no tokens and no phone numbers (pattern-scanned).
+## The specification
 
-## Exact values
+`docs/sarvam-master-agent-package.json` is the whole configuration. It is generated; do not edit it:
 
-| Item         | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Agent name   | `ClickAI Master (do not deploy)` (customer copies are named `clickai-<org8>-<agent8>` by their work orders)                                                                                                                                                                                                                                                                                                                                                                                |
-| Created from | Blank agent. **Never** from or near Smile Dental's live agent                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Instructions | `agent.systemPrompt` from the package (11,017 characters). Copy it with: `node -e "console.log(require('./docs/sarvam-master-agent-package.json').agent.systemPrompt)" \| clip`                                                                                                                                                                                                                                                                                                            |
-| Guardrail    | `agent.promptGuard` from the package, if the console has a guardrails/prompt-guard field                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Voice        | `Simran - Hinglish Support Agent`, internal id `01a0cf17-12bd-7de3-9df0-f607db604d52` (v4, validated by ClickAI's catalog for English + Hindi, no warnings). Not in the package; a sensible neutral default. Customers get their own saved voice on their copies                                                                                                                                                                                                                           |
-| Languages    | Default/initial `English`; supported and language-identification list `English`, `Hindi`; language identification ON. Exact patch ClickAI applies for these settings: `language_config {initial_language_name: English, supported_languages: [English, Hindi], lid_supported_languages: [English, Hindi], enable_language_identification: true}`, `llm_config.agent_config.supported_languages [English, Hindi]`, `text_to_speech_config {config_version: "2.0", internal_id: 01a0cf17-…}` |
-| Opening line | `{{greeting}}` (ClickAI supplies the text per customer through the on-start tool; the console intro must reference that variable, see `docs/sarvam-one-agent-inbound-outbound.md`)                                                                                                                                                                                                                                                                                                         |
+```powershell
+node --experimental-strip-types scripts/print-master-agent-package.mjs --write
+```
 
-### Input variables (21, all strings; default shown, `unavailable` only for the first)
+The test suite, and so CI, fails while the file and `src/lib/sarvam-master-agent-spec.server.ts` disagree,
+naming the keys that differ. Regenerating is the way to fix it.
 
-`context_status` (default `unavailable`), then default empty: `missing`, `guidance`, `business_name`,
-`greeting`, `business_type`, `business_description`, `business_address`, `business_phone`, `business_email`,
-`business_website`, `business_timezone`, `business_date`, `business_time`, `hours_today`, `opening_hours`,
-`services_and_prices`, `staff`, `faqs`, `policies`, `knowledge`.
+| Key                                    | Value                                                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `instructions`                         | The Sarvam-safe inbound prompt (six language-choice bullets removed: Sarvam's validator refuses them), with its SHA-256                     |
+| `instructions.matchesCommittedVersion` | Whether the code still produces the text committed on version 2                                                                             |
+| `promptGuard`                          | For the console's guardrail field, if there is one                                                                                          |
+| `openingLine`                          | `{{greeting}}`                                                                                                                              |
+| `inputVariables`                       | 22 strings, all empty by default except `context_status` = `unavailable`: 21 business facts and `clickai_call_id`                           |
+| `outputVariables`                      | 6: `call_outcome`, `call_summary`, `customer_name`, `caller_interest`, `requested_slot`, `opted_out`                                        |
+| `voiceAndLanguages`                    | Voice `01a0cf17-12bd-7de3-9df0-f607db604d52` (Simran, Hinglish support); English default, English + Hindi, language ID on                   |
+| `conversation`                         | Pace 1.0; voicemail message off; silence nudges at 8 s and 12 s; call goal `call_outcome` in booked / enquiry_answered / callback_requested |
+| `builtInTools`                         | End call (`end_interaction`) and language change                                                                                            |
+| `tools`                                | The six ClickAI webhooks with exact bindings, timeouts, failure messages, reply templates; no `auth`, no `agent_ref`                        |
+| `evidence`                             | How each part is known: hash-verified, defined in code, or only recorded in notes                                                           |
 
-### Output (post-call) variables (5)
+**Business behaviour** (set by the instructions): an inbound receptionist that states business facts only
+from ClickAI, books only times `check_availability` returned, says "booked" only on `CONFIRMED`, offers a
+callback when it cannot help, and never transfers, reschedules, cancels, takes payments, sends messages or
+gives professional advice. Healthcare businesses get different emergency wording through their work order.
 
-| Name              | Type                                                                      | Extraction prompt                                                           |
-| ----------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `call_outcome`    | Enum: booked, enquiry_answered, callback_requested, not_interested, other | What the call achieved for the caller.                                      |
-| `call_summary`    | String                                                                    | Two sentences: what the caller wanted and what was agreed.                  |
-| `customer_name`   | String                                                                    | The caller's name if they gave it, otherwise empty.                         |
-| `caller_interest` | String                                                                    | The service the caller asked about, otherwise empty.                        |
-| `requested_slot`  | String                                                                    | The date and time the caller asked for (YYYY-MM-DD HH:mm), otherwise empty. |
+**Never on the master:** a phone number, deployment, campaign, test call, credential, call transfer or any
+customer's data.
 
-### API tools (6), all `POST`, JSON bodies, `Authorization: Bearer <secret>`
+## How a customer's agent inherits it
 
-Base `https://clickai.in/api/public/sarvam/agent`. The exact bodies, the "save into variables" list of the
-on-start tool and the two reply templates (`check_availability`, `book_appointment`) are in
-`agent.tools[]` of the package: copy them from there, do not retype.
+| From the clone (master version 2)                            | Set per customer by the work order                                         | Loaded during each call        |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------ |
+| Instructions, variables, opening line, conversation settings | Agent name; voice and languages; the full prompt when it differs           | Hours, services, prices, staff |
+| Nothing else: clones carry **no tools**                      | All six tools with the fixed `agent_ref`; unused ones disabled             | FAQs, policies, greeting       |
+|                                                              | Bearer credential, selected by a person under a secret name unique to them |                                |
 
-| Tool                       | When     | URL suffix                   |
-| -------------------------- | -------- | ---------------------------- |
-| `clickai_business_context` | on start | `/context`                   |
-| `get_business_info`        | run      | `/tools/get_business_info`   |
-| `check_availability`       | run      | `/tools/check_availability`  |
-| `book_appointment`         | run      | `/tools/book_appointment`    |
-| `request_callback`         | run      | `/tools/request_callback`    |
-| `record_call_outcome`      | on end   | `/tools/record_call_outcome` |
+What a clone copies is not stated in Sarvam's public documentation: compare the first clone's draft with the
+specification.
 
-Also enable Sarvam's built-in end-call tool (`end_interaction`, the prompt calls it) and, because language
-switching is on, Sarvam's built-in language-change tool. **No call-transfer tool on the master** (the master
-prompt says it cannot transfer; a customer who enables transfer gets a different prompt and tool set in their work order).
+Tenant isolation:
 
-### Authentication secret (placeholder only)
+- Clone only from the master, never from another customer's agent.
+- Sarvam secrets are workspace-wide: one uniquely named secret per customer agent (`credentialSecretName`).
+- ClickAI refuses a tool call whose `agent_ref` does not match its credential. It checks only calls that
+  send `agent_ref`, so every tool needs the field.
+- ClickAI refuses the **current** master id as a customer's agent.
+- The instructions are kept as cloned only when the customer's prompt hashes to the committed text of the
+  recorded master and version. Otherwise (another capability set, healthcare, changed code, or an
+  overridden id or version) the work order sends the full text (`replace_prompt`).
 
-Create/choose a Sarvam secret for the tools' Bearer value with a **placeholder** such as
-`MASTER-PLACEHOLDER-NOT-A-TOKEN`. Never paste a real ClickAI token on the master. Real per-customer tokens are
-generated by a person in the ClickAI admin screen onto each customer's own copy. Open point to confirm in the
-console: whether Sarvam secrets are per agent or per workspace. If they are workspace-wide, each customer copy
-needs its own uniquely named secret (the work order's operator steps must say so); check this before the first
-customer test.
+## What can be automated
 
-## Verified findings you should know
+Agent create, clone, configure, commit and read have **no REST API**. They exist only in the Sarvam console,
+Genie and the Voice Agents MCP server (interactive sign-in, 24 h token), and a tool's credential can only be
+selected in the console. Details and the request to Sarvam:
+`sarvam-unattended-agent-authoring-request.md`.
 
-1. **Package contents are safe**: no customer or Smile Dental data, no tokens, no phone numbers. The
-   "Bearer token" lines are descriptions, not values.
-2. **Two variables are referenced but not declared** in the inbound package: `@clickai_call_id` (in
-   `book_appointment`, `request_callback`) and `@opted_out` (in `record_call_outcome`). They are declared only by
-   the outbound template. This matches ClickAI's unchanged inbound template, Sarvam drops undeclared
-   variables, and ClickAI treats a missing or literal value as "not an outbound call / not opted out" (the
-   server only accepts a UUID call id and only `yes`/`true` for opt-out). So it is safe as is. If the console
-   rejects the tool bodies for undefined variables, declare `clickai_call_id` (input, default empty) and
-   `opted_out` (output, Enum yes/no, default no) exactly as the outbound agent does; do not remove them from the
-   bodies.
-3. `allowlistIps` (`4.213.167.70`, `35.154.84.150`) is information about Sarvam's source addresses for the
-   ClickAI side. Nothing to configure in Sarvam, and ClickAI does not currently enforce it.
-4. The prompt's emergency number (112) and language examples (Telugu/Hindi/English) are generic; each
-   customer's work order regenerates the prompt for their tool set.
-5. There is no Booking vs Enquiry second master: one master serves both. The work order shows
-   `template.profile` (booking/enquiry) from the customer's tools.
-6. Sarvam agent ids are not secrets, but ClickAI never maps customers to the master (enforced in code).
+## Read-back verification (read only; needs the owner's approval)
 
-## Create it (you, in the Sarvam Voice Agents console)
+Needed once, because ClickAI cannot read agents. Signed in to the Sarvam MCP, read the agent's
+**committed version 2** (`agents` get with `app_version`); change nothing.
 
-1. [ ] Create a NEW blank agent named `ClickAI Master (do not deploy)`.
-2. [ ] Paste the system prompt (command above) as the instructions; apply `promptGuard` if there is a field.
-3. [ ] Add the 21 input variables and 5 output variables exactly as listed.
-4. [ ] Add the 6 API tools from `agent.tools[]` (URL, method, auth, body, save-into-variables, reply templates);
-       Bearer secret = placeholder. Enable end-call and language-change built-ins; no transfer.
-5. [ ] Voice and languages as in the table; intro = `{{greeting}}`.
-6. [ ] Validate in the console. Fix only what Sarvam names (see finding 2).
-7. [ ] **Commit** once (immutable version needed for cloning). Do not create a deployment, connect a number, make a
-       campaign, add a test caller or place a test call.
-8. [ ] In Sarvam, confirm Deployments and Phone numbers reference nothing about this agent.
-9. [ ] Copy the agent id (not the version) and send it to the ClickAI deployer.
-10. [ ] Leave it untouched afterwards. Later template changes: regenerate the package and apply the difference.
+- [ ] Instructions: SHA-256 of the text (LF line endings) equals `instructions.sha256`.
+- [ ] 22 input and 6 output variables, with types, defaults and extraction wording as in the specification.
+- [ ] Opening line, voice id, languages, pace, voicemail, silence nudges, call goal, built-in tools.
+- [ ] Exactly six tools, matching `tools`, **none with authentication**.
+- [ ] No deployment and no phone number refers to the agent.
+- [ ] Record the date and every difference here. Where the agent is right and the specification is wrong,
+      correct the code; do not edit the agent to fit.
 
-## ClickAI side, later (not done yet)
+## Changing the master
 
-- Set `SARVAM_MASTER_AGENT_APP_ID` on the `klyro` Worker to the new agent id (a secret or plain binding;
-  the Worker reads it with `process.env`). It is **not set today** (live Worker `009eea99` has no such binding).
-  Setting a binding requires a Worker deploy/secret change, so it needs your separate approval.
-  Optional: `SARVAM_OUTBOUND_MASTER_AGENT_APP_ID` is for the outbound template only; not needed.
-- Then, in Admin → Provisioning → Agent builder, a work order's checklist item "Master template configured in
-  ClickAI" turns ticked and `templateAgentAppId` shows the id.
+1. Change the code and regenerate the specification (CI fails until you do). If `matchesCommittedVersion`
+   becomes `false`, CI passes, and every customer built from now on receives the prompt text in their work
+   order until step 3.
+2. With approval, apply the difference to the master's draft in Sarvam and commit a new version.
+3. Set `DEFAULT_MASTER_AGENT_VERSION` and `DEFAULT_MASTER_PROMPT_SHA256` in `sarvam-agent-tools-spec.ts`,
+   regenerate, and read the new version back.
 
-## After creation: verify without changing anything
+Existing customer agents are separate copies: a master change does not update them.
 
-- The master id is refused if anyone tries to register it for a customer (covered by tests; the ClickAI
-  registration, the pipeline and the bridge all reject it).
-- Sarvam shows no deployment or number on it.
+If the master is ever lost, build a blank agent from the specification (with approval), commit it, and record
+its id, version and hash in the same file.
+
+## Environment variables
+
+`SARVAM_MASTER_AGENT_APP_ID` and `SARVAM_MASTER_AGENT_VERSION` are optional overrides (not secrets); unset
+means the committed master above, once the release code is deployed. Setting them on the `klyro` Worker is a
+production change that needs its own approval. `SARVAM_OUTBOUND_MASTER_AGENT_APP_ID` stays unset: no
+outbound master exists.

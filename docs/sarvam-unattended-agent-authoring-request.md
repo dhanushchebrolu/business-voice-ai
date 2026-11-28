@@ -3,6 +3,9 @@
 Checked 2026-11-27 against the official docs and the public OAuth discovery metadata. Answer:
 **ClickAI cannot create Sarvam agents unattended today; nothing in Sarvam's published surface allows it.**
 
+Rechecked 2026-11-28 against the public docs and the published OpenAPI description: none of its
+paths creates, clones, configures, commits or reads an agent, and the MCP sign-in is unchanged.
+
 ## What was checked
 
 | Question                                                                   | Result (source)                                                                                                                                                                                                                                                                                                                                                                                                                     |

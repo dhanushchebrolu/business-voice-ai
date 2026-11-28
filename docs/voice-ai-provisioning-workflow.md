@@ -326,7 +326,9 @@ activation.
 
 - **Master reference:** `ClickAI-Mas-002f42d7-604f`, **committed version 2** (defaults in
   `sarvam-agent-tools-spec.ts`; `SARVAM_MASTER_AGENT_APP_ID` / `SARVAM_MASTER_AGENT_VERSION` override).
-  The work order's `clone` block carries `clone_from` and `clone_version`; never a draft.
+  The work order's `clone` block carries `clone_from` and `clone_version`; never a draft. The cloned
+  instructions are kept only when the customer's prompt is exactly the text committed on that master
+  version; otherwise the order carries the replacement (see `sarvam-master-agent-setup.md`).
 - **Tools are not cloned.** The work order lists all six tools (`clickai_business_context` on start,
   `get_business_info`, `check_availability`, `book_appointment`, `request_callback` during the call,
   `record_call_outcome` on end) with the exact v2 connector config: typed `interaction_id` /

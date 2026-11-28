@@ -1,8 +1,5 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { runProvisioningPipeline } from "./provisioning-pipeline.server.ts";
 import {
   runProvisioning,
@@ -22,6 +19,8 @@ import {
 } from "./sarvam-agent-tools-spec.ts";
 import { masterAgentAppId, masterAgentVersion } from "./sarvam-agent-registration.server.ts";
 import { buildSarvamAgentPrompt } from "./sarvam-agent-prompt.ts";
+import { sarvamToolConfiguration } from "./sarvam-agent-api.server.ts";
+import { masterAgentSpec } from "./sarvam-master-agent-spec.server.ts";
 import { MASTER_AGENT_TOOLS } from "./universal-agent-config.ts";
 import { customerJobView, JOB_STEP_KEYS } from "./voice-provisioning-job.ts";
 import {
@@ -43,7 +42,6 @@ import {
 type World = ReturnType<typeof world>;
 const NOW = new Date("2026-11-26T10:00:00Z");
 const USER = "00000000-0000-0000-0000-0000000000bb";
-const here = dirname(fileURLToPath(import.meta.url));
 const SIX = [...CLICKAI_TOOL_NAMES];
 const bearer = toolEvidence();
 
@@ -225,12 +223,10 @@ describe("the six tool definitions (committed master version 2)", () => {
     for (const d of defs) assert.equal("auth" in d.connectorConfig, false, d.name);
   });
 
-  test("reply templates and endpoints equal the verified package", () => {
-    const pkg = JSON.parse(
-      readFileSync(join(here, "..", "..", "docs", "sarvam-master-agent-package.json"), "utf8"),
-    ) as { agent: { tools: { name: string; url: string; responseTemplate?: string }[] } };
+  test("reply templates and endpoints equal the agent template", () => {
+    const template = sarvamToolConfiguration("https://clickai.in", "inbound");
     for (const n of ["check_availability", "book_appointment"]) {
-      const t = pkg.agent.tools.find((x) => x.name === n)!;
+      const t = template.tools.find((x) => x.name === n)!;
       assert.equal(cfg(n).resp_template, t.responseTemplate, n);
       assert.equal(cfg(n).url, t.url, n);
     }
@@ -260,7 +256,7 @@ describe("master reference and prompt", () => {
     }
   });
 
-  test("the Sarvam-safe prompt drops exactly the six rejected bullets (the master's 10,085 characters)", () => {
+  test("the Sarvam-safe prompt drops exactly the six rejected bullets", () => {
     const full = buildSarvamAgentPrompt({
       role: "inbound",
       tools: [...MASTER_AGENT_TOOLS],
@@ -268,7 +264,6 @@ describe("master reference and prompt", () => {
     });
     const safe = sarvamSafePrompt(full);
     assert.equal(safe.removed, 6);
-    assert.equal(safe.text.length, 10085);
     assert.doesNotMatch(safe.text, /Reply in the language the person is speaking/);
     assert.match(safe.text, /## Guardrails/);
     assert.equal(sarvamSafePrompt(safe.text).removed, 0, "idempotent");
@@ -291,6 +286,50 @@ describe("master reference and prompt", () => {
     );
     assert.deepEqual(c.config?.language_config.supported_languages, ["English", "Hindi"]);
     assert.doesNotMatch(JSON.stringify(order), /draft/i.source ? /"clone_version":null/ : /x/);
+  });
+
+  test("a clone keeps the committed instructions only when they are exactly the customer's", async () => {
+    const master = {
+      masterAgentAppId: DEFAULT_MASTER_AGENT_APP_ID,
+      masterAgentVersion: DEFAULT_MASTER_AGENT_VERSION,
+    };
+    // The committed instructions are those of a non-healthcare business that books and takes callbacks.
+    const everything = { capture_lead: true, calendar_book: true };
+    const promptFor = async (
+      over: Partial<WorkOrderDeps> = {},
+      caps: Record<string, boolean> = everything,
+      businessType = "salon",
+    ) => {
+      const db = waitingWorld();
+      await runWith(db);
+      const id = (await listWorkOrders(db.client))[0]!.workOrderId;
+      const loadSnapshot = async () => {
+        const s = snapshot(caps);
+        s.business.business_type = businessType;
+        return s;
+      };
+      const d = bridge(db, { ...master, loadSnapshot, ...over });
+      return (await getWorkOrder(db.client, id, d)).clone.prompt;
+    };
+    // Never skipped: while the prompt code is ahead of the committed master, even the customer
+    // who matches the master must be sent the current text.
+    const current = masterAgentSpec("https://clickai.example").instructions;
+    assert.deepEqual(
+      await promptFor(),
+      current.matchesCommittedVersion
+        ? { action: "keep_cloned_prompt" }
+        : { action: "replace_prompt", text: current.text },
+    );
+    // Another prompt, master or version: the replacement text is sent.
+    for (const p of [
+      await promptFor({}, { capture_lead: true }),
+      await promptFor({}, everything, "dental_clinic"),
+      await promptFor({ masterAgentAppId: "Other-master" }),
+      await promptFor({ masterAgentVersion: 3 }),
+    ]) {
+      assert.equal(p.action, "replace_prompt");
+      assert.ok("text" in p && p.text.includes("## Guardrails"));
+    }
   });
 
   test("tool recreation is part of the order: all six, enabled by the customer's capabilities", async () => {

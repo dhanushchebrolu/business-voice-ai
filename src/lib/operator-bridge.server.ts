@@ -1,15 +1,15 @@
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import type { AgentSnapshot } from "./agent-instructions.ts";
-import {
-  MASTER_AGENT_TOOLS,
-  buildOutboundAgentConfig,
-  buildUniversalAgentConfig,
-} from "./universal-agent-config.ts";
+import { buildOutboundAgentConfig, buildUniversalAgentConfig } from "./universal-agent-config.ts";
 import { customerAgentName, registerProvisionedAgent } from "./sarvam-agent-provisioner.server.ts";
 import { CLOSED_LIFECYCLES, maskPhone, sanitizeDiagnostic } from "./voice-provisioning-job.ts";
 import {
   CLICKAI_TOOL_NAMES,
+  DEFAULT_MASTER_AGENT_APP_ID,
+  DEFAULT_MASTER_AGENT_VERSION,
+  DEFAULT_MASTER_PROMPT_SHA256,
   agentRef,
   clickAiToolDefinitions,
   sarvamSafePrompt,
@@ -454,16 +454,14 @@ export async function getWorkOrder(admin: Admin, runId: string, deps: WorkOrderD
     (c) => c.enabled && (c.id === "appointment_booking" || c.id === "restaurant_reservations"),
   );
 
-  // Prompt: the clone already carries the master's prompt. Only a customer whose tool set or
-  // category yields a DIFFERENT prompt gets a replacement text (Sarvam-compatible, no language bullets).
-  const masterPrompt = sarvamSafePrompt(
-    sarvamToolConfiguration(deps.baseUrl, "inbound", {
-      healthcare: false,
-      tools: [...MASTER_AGENT_TOOLS],
-    }).systemPrompt,
-  ).text;
+  // Prompt: the clone carries the instructions COMMITTED on the master, which can differ from
+  // what this code generates today. It is kept only when the customer's prompt is exactly the
+  // recorded committed text of the recorded master; otherwise the order carries the replacement.
   const customerPrompt = sarvamSafePrompt(tools.systemPrompt).text;
-  const promptMatchesMaster = customerPrompt === masterPrompt;
+  const promptMatchesMaster =
+    deps.masterAgentAppId === DEFAULT_MASTER_AGENT_APP_ID &&
+    deps.masterAgentVersion === DEFAULT_MASTER_AGENT_VERSION &&
+    createHash("sha256").update(customerPrompt).digest("hex") === DEFAULT_MASTER_PROMPT_SHA256;
 
   // Fixed on every tool: ClickAI refuses a call whose credential belongs to another agent.
   const ref = agentRef("inbound", agent.id);
