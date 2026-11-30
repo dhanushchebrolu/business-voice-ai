@@ -287,6 +287,7 @@ export async function check_payment_status(
         organizationId: input.organizationId,
         businessId: input.businessId,
         connectionId: pr.razorpay_connection_id,
+        mode: pr.mode as "test" | "live",
         fetchImpl,
       },
       "CONNECTED",

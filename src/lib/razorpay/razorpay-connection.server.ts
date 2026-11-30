@@ -40,11 +40,28 @@ import {
   type RazorpayMerchantDetails,
 } from "./razorpay-oauth.server.ts";
 import { resolveRazorpayConfig } from "./razorpay-config.server.ts";
+import {
+  basicApiAuth,
+  bearerApiAuth,
+  verifyApiAccess,
+  RazorpayPaymentsApiError,
+  type RazorpayApiAuth,
+} from "./razorpay-payments.server.ts";
 
 type Client = SupabaseClient<Database>;
 
+export type RazorpayMode = "test" | "live";
+
 export class RazorpayConnectionError extends Error {
-  code: "NOT_CONFIGURED" | "NOT_FOUND" | "REAUTH_REQUIRED" | "OAUTH_FAILED" | "ERROR" | "UNKNOWN";
+  code:
+    | "NOT_CONFIGURED"
+    | "NOT_FOUND"
+    | "REAUTH_REQUIRED"
+    | "OAUTH_FAILED"
+    | "INVALID_CREDENTIALS"
+    | "MODE_MISMATCH"
+    | "ERROR"
+    | "UNKNOWN";
   constructor(message: string, code: RazorpayConnectionError["code"]) {
     super(message);
     this.code = code;
@@ -62,6 +79,11 @@ export class RazorpayConnectionError extends Error {
 interface StoredCredentials {
   accessToken: string;
   refreshToken?: string | undefined;
+}
+
+/** encrypted_credentials of an auth_type='api_key' row. The key id itself is stored in plain text (key_id): it is not a secret. */
+interface StoredApiKeyCredentials {
+  keySecret: string;
 }
 
 const TOKEN_EXPIRY_SAFETY_MARGIN_MS = 60_000;
@@ -128,6 +150,12 @@ export async function completeRazorpayOAuth(
         organization_id: input.organizationId,
         business_id: input.businessId,
         provider: "razorpay",
+        // The token request sends Razorpay no `mode`, and Razorpay then issues
+        // a LIVE token, so that is what this row truthfully is. Choosing test
+        // or live for OAuth is P4 work (see docs/razorpay-integration-plan.md).
+        mode: "live",
+        auth_type: "oauth",
+        key_id: null,
         connection_status: "CONNECTED",
         merchant_status: merchant?.status ?? null,
         razorpay_account_id: accountId,
@@ -142,7 +170,7 @@ export async function completeRazorpayOAuth(
         disconnected_at: null,
         last_error: null,
       },
-      { onConflict: "organization_id,business_id,provider" },
+      { onConflict: "organization_id,business_id,provider,mode" },
     )
     .select("id")
     .single();
@@ -189,6 +217,7 @@ export async function disconnectRazorpayConnection(
       connection_status: "DISCONNECTED",
       encrypted_credentials: null,
       token_expires_at: null,
+      use_for_agents: false,
       disconnected_at: new Date().toISOString(),
       last_error: null,
     })
@@ -212,12 +241,18 @@ async function getValidAccessToken(
 ): Promise<string> {
   const { data: connection, error } = await supabaseAdmin
     .from("razorpay_connections")
-    .select("id, connection_status, encrypted_credentials, token_expires_at")
+    .select("id, auth_type, connection_status, encrypted_credentials, token_expires_at")
     .eq("id", connectionId)
     .maybeSingle();
   if (error) throw error;
   if (!connection) {
     throw new RazorpayConnectionError("Razorpay connection not found.", "NOT_FOUND");
+  }
+  if (connection.auth_type === "api_key") {
+    throw new RazorpayConnectionError(
+      "This Razorpay connection uses API keys, not an access token.",
+      "ERROR",
+    );
   }
   if (connection.connection_status === "DISCONNECTED") {
     throw new RazorpayConnectionError(
@@ -335,7 +370,7 @@ export async function verifyRazorpayConnection(
 ): Promise<{ status: RazorpayConnectionHealthStatus }> {
   const { data: existing, error: readError } = await supabaseAdmin
     .from("razorpay_connections")
-    .select("id, organization_id, connection_status")
+    .select("id, organization_id, connection_status, auth_type")
     .eq("id", input.connectionId)
     .maybeSingle();
   if (readError) throw readError;
@@ -347,6 +382,9 @@ export async function verifyRazorpayConnection(
   }
   if (existing.connection_status === "DISCONNECTED") {
     return { status: "DISCONNECTED" };
+  }
+  if (existing.auth_type === "api_key") {
+    return verifyApiKeyConnection(supabaseAdmin, input.connectionId, fetchImpl);
   }
 
   let accessToken: string;
@@ -406,4 +444,221 @@ export async function verifyRazorpayConnection(
     .eq("id", input.connectionId);
 
   return { status: "CONNECTED" };
+}
+
+const KEY_ID_PATTERN = /^rzp_(test|live)_[A-Za-z0-9]+$/;
+
+/** The mode a Razorpay Key ID belongs to, from its prefix; null for anything that is not a key id. */
+export function keyIdMode(keyId: string): RazorpayMode | null {
+  const match = KEY_ID_PATTERN.exec(keyId);
+  return match ? (match[1] as RazorpayMode) : null;
+}
+
+function connectionErrorFromApi(err: unknown): RazorpayConnectionError {
+  if (err instanceof RazorpayPaymentsApiError && (err.status === 401 || err.status === 403)) {
+    return new RazorpayConnectionError(
+      "Razorpay rejected this Key ID and Key Secret.",
+      "INVALID_CREDENTIALS",
+    );
+  }
+  return new RazorpayConnectionError(
+    err instanceof Error ? err.message : "Could not reach Razorpay. Please retry.",
+    "ERROR",
+  );
+}
+
+export interface ConnectRazorpayApiKeyInput {
+  organizationId: string;
+  businessId: string;
+  mode: RazorpayMode;
+  keyId: string;
+  keySecret: string;
+  /** The secret the merchant set on the webhook in their own Razorpay dashboard. */
+  webhookSecret: string;
+}
+
+/**
+ * Connects (or replaces) a business's API-key connection for ONE mode. The key
+ * must belong to that mode (by prefix; the database enforces the same rule)
+ * and must work: one read-only Razorpay call proves it before anything is
+ * stored. The other mode's connection is never touched.
+ */
+export async function connectRazorpayApiKey(
+  supabaseAdmin: Client,
+  input: ConnectRazorpayApiKeyInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ connectionId: string }> {
+  const keyId = input.keyId.trim();
+  const keySecret = input.keySecret.trim();
+  const webhookSecret = input.webhookSecret.trim();
+  const keyMode = keyIdMode(keyId);
+  if (!keyMode) {
+    throw new RazorpayConnectionError(
+      "That does not look like a Razorpay Key ID (rzp_test_... or rzp_live_...).",
+      "INVALID_CREDENTIALS",
+    );
+  }
+  if (keyMode !== input.mode) {
+    throw new RazorpayConnectionError(
+      `That is a ${keyMode} key; this is the ${input.mode} connection.`,
+      "MODE_MISMATCH",
+    );
+  }
+  if (!keySecret || !webhookSecret) {
+    throw new RazorpayConnectionError(
+      "The Key Secret and the webhook secret are both required.",
+      "INVALID_CREDENTIALS",
+    );
+  }
+
+  try {
+    await verifyApiAccess(basicApiAuth(keyId, keySecret), fetchImpl);
+  } catch (err) {
+    throw connectionErrorFromApi(err);
+  }
+
+  const now = new Date().toISOString();
+  const { data, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .upsert(
+      {
+        organization_id: input.organizationId,
+        business_id: input.businessId,
+        provider: "razorpay",
+        mode: input.mode,
+        auth_type: "api_key",
+        key_id: keyId,
+        encrypted_credentials: encryptCredential(
+          JSON.stringify({ keySecret } satisfies StoredApiKeyCredentials),
+        ),
+        encrypted_webhook_secret: encryptCredential(webhookSecret),
+        token_expires_at: null,
+        scopes: [],
+        connection_status: "CONNECTED",
+        connected_at: now,
+        last_verified_at: now,
+        disconnected_at: null,
+        last_error: null,
+      },
+      { onConflict: "organization_id,business_id,provider,mode" },
+    )
+    .select("id")
+    .single();
+  if (error || !data) {
+    throw new RazorpayConnectionError(
+      `Failed to store the Razorpay connection: ${error?.message ?? "unknown error"}`,
+      "UNKNOWN",
+    );
+  }
+  return { connectionId: data.id };
+}
+
+async function verifyApiKeyConnection(
+  supabaseAdmin: Client,
+  connectionId: string,
+  fetchImpl: typeof fetch,
+): Promise<{ status: RazorpayConnectionHealthStatus }> {
+  const { data: row, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .select("key_id, encrypted_credentials")
+    .eq("id", connectionId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!row?.key_id || !row.encrypted_credentials) return { status: "REAUTH_REQUIRED" };
+  const { keySecret } = JSON.parse(
+    decryptCredential(row.encrypted_credentials),
+  ) as StoredApiKeyCredentials;
+  try {
+    await verifyApiAccess(basicApiAuth(row.key_id, keySecret), fetchImpl);
+  } catch (err) {
+    const mapped = connectionErrorFromApi(err);
+    const status = mapped.code === "INVALID_CREDENTIALS" ? "REAUTH_REQUIRED" : "ERROR";
+    await supabaseAdmin
+      .from("razorpay_connections")
+      .update({ connection_status: status, last_error: mapped.message })
+      .eq("id", connectionId);
+    return { status };
+  }
+  await supabaseAdmin
+    .from("razorpay_connections")
+    .update({
+      connection_status: "CONNECTED",
+      last_verified_at: new Date().toISOString(),
+      last_error: null,
+    })
+    .eq("id", connectionId);
+  return { status: "CONNECTED" };
+}
+
+/**
+ * The ONLY way to get credentials for a Razorpay API call. Checks the
+ * connection belongs to this organization and business, is of the mode the
+ * caller explicitly asked for, and is CONNECTED, then returns Basic auth
+ * (API key) or a valid Bearer token (OAuth). A test connection can therefore
+ * never be used for a live operation, or the reverse.
+ */
+export async function getRazorpayApiAuth(
+  supabaseAdmin: Client,
+  input: { connectionId: string; organizationId: string; businessId: string; mode: RazorpayMode },
+  fetchImpl: typeof fetch = fetch,
+): Promise<RazorpayApiAuth> {
+  const { data: row, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .select(
+      "id, organization_id, business_id, mode, auth_type, key_id, connection_status, encrypted_credentials, razorpay_account_id",
+    )
+    .eq("id", input.connectionId)
+    .maybeSingle();
+  if (error) throw error;
+  if (
+    !row ||
+    row.organization_id !== input.organizationId ||
+    row.business_id !== input.businessId
+  ) {
+    throw new RazorpayConnectionError("Razorpay connection not found.", "NOT_FOUND");
+  }
+  if (row.mode !== input.mode) {
+    throw new RazorpayConnectionError(
+      `This is the ${row.mode} Razorpay connection, not the ${input.mode} one.`,
+      "MODE_MISMATCH",
+    );
+  }
+  if (row.connection_status !== "CONNECTED" || !row.encrypted_credentials) {
+    throw new RazorpayConnectionError(
+      "This business's Razorpay account needs to be connected.",
+      "REAUTH_REQUIRED",
+    );
+  }
+  if (row.auth_type === "api_key") {
+    if (!row.key_id || keyIdMode(row.key_id) !== input.mode) {
+      throw new RazorpayConnectionError("Stored key does not match this mode.", "MODE_MISMATCH");
+    }
+    const { keySecret } = JSON.parse(
+      decryptCredential(row.encrypted_credentials),
+    ) as StoredApiKeyCredentials;
+    return basicApiAuth(row.key_id, keySecret);
+  }
+  if (!row.razorpay_account_id) {
+    throw new RazorpayConnectionError(
+      "This connection has no Razorpay account id on record yet.",
+      "NOT_FOUND",
+    );
+  }
+  const accessToken = await getValidAccessToken(supabaseAdmin, row.id, fetchImpl);
+  return bearerApiAuth(accessToken, row.razorpay_account_id);
+}
+
+/** Decrypted webhook secret of an API-key connection, or null when it has none. Server-only. */
+export async function getConnectionWebhookSecret(
+  supabaseAdmin: Client,
+  connectionId: string,
+): Promise<string | null> {
+  const { data, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .select("auth_type, encrypted_webhook_secret")
+    .eq("id", connectionId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data || data.auth_type !== "api_key" || !data.encrypted_webhook_secret) return null;
+  return decryptCredential(data.encrypted_webhook_secret);
 }

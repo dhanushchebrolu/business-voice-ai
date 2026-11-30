@@ -23,8 +23,8 @@ describe("authentication and tenant derivation", () => {
     const matches = src.match(/\.middleware\(\[requireSupabaseAuth\]\)/g) ?? [];
     assert.equal(
       matches.length,
-      7,
-      "listRazorpayConnections, getRazorpayIntegrationStatus, startRazorpayConnection, reconnectRazorpayConnection, verifyRazorpayConnection, disconnectRazorpayConnection, listOrgBusinessesForRazorpay",
+      9,
+      "listRazorpayConnections, getRazorpayIntegrationStatus, startRazorpayConnection, reconnectRazorpayConnection, verifyRazorpayConnection, disconnectRazorpayConnection, listOrgBusinessesForRazorpay, connectRazorpayWithApiKey, setRazorpayAgentConnection",
     );
   });
 
@@ -57,7 +57,6 @@ describe("credential handling", () => {
       "refresh_token",
       "clientSecret",
       "client_secret",
-      "keySecret",
     ]) {
       assert.equal(code.includes(forbidden), false, `must not reference/return ${forbidden}`);
     }
@@ -105,5 +104,39 @@ describe("scope separation from Phase 4 payment-transaction concerns", () => {
     ]) {
       assert.equal(code.includes(forbidden), false, `must not implement ${forbidden} in Phase 3`);
     }
+  });
+});
+
+describe("API-key connections and the agent connection", () => {
+  const block = (fn: string) => {
+    const start = code.indexOf(`export const ${fn}`);
+    const end = code.indexOf("export const", start + 10);
+    return code.slice(start, end === -1 ? undefined : end);
+  };
+
+  test("the Key Secret is accepted as input but only the connection id is returned", () => {
+    const connect = block("connectRazorpayWithApiKey");
+    assert.match(connect, /return \{ connectionId \};/);
+    assert.equal(code.match(/keySecret/g)?.length, 1, "only in the input schema");
+  });
+
+  test("storing keys and choosing the agent connection are owner/admin actions on the caller's own business", () => {
+    for (const fn of ["connectRazorpayWithApiKey", "setRazorpayAgentConnection"]) {
+      assert.match(block(fn), /await resolveAdminOrgId\(context\)/, fn);
+      assert.match(
+        block(fn),
+        /assertBusinessOwnership\(supabaseAdmin, organizationId, data\.businessId\)/,
+        fn,
+      );
+    }
+    assert.match(code, /membership\.role !== "owner" && membership\.role !== "admin"/);
+  });
+
+  test("mode is an explicit test|live choice; the live agent connection needs confirmation", () => {
+    assert.match(code, /const modeSchema = z\.enum\(\["test", "live"\]\);/);
+    assert.match(
+      block("setRazorpayAgentConnection"),
+      /connection\.mode === "live" && data\.confirmLive !== true/,
+    );
   });
 });

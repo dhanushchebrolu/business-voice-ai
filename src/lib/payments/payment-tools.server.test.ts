@@ -192,20 +192,41 @@ describe("request_payment — default-deny permission gate", () => {
         },
       },
       { table: "payment_requests", op: "select.maybeSingle", result: { data: null, error: null } },
+      // The business's agent connection decides the mode.
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: { id: "conn-1", connection_status: "CONNECTED" }, error: null },
+        result: { data: { mode: "test" }, error: null },
+      },
+      // No earlier request under this idempotency key.
+      { table: "payment_requests", op: "select.maybeSingle", result: { data: null, error: null } },
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: {
+          data: { id: "conn-1", connection_status: "CONNECTED", use_for_agents: true },
+          error: null,
+        },
+      },
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: {
+          data: {
+            ...validCredentialsRow,
+            organization_id: "org-1",
+            business_id: "biz-1",
+            mode: "test",
+            auth_type: "oauth",
+            razorpay_account_id: "acc_123",
+          },
+          error: null,
+        },
       },
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
         result: { data: validCredentialsRow, error: null },
-      },
-      {
-        table: "razorpay_connections",
-        op: "select.maybeSingle",
-        result: { data: { razorpay_account_id: "acc_123" }, error: null },
       },
       {
         table: "payment_requests",

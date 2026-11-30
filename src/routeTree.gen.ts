@@ -100,6 +100,7 @@ import { Route as ApiPublicIntegrationsInstagramCallbackRouteImport } from './ro
 import { Route as ApiPublicIntegrationsRazorpayCallbackRouteImport } from './routes/api/public/integrations/razorpay/callback'
 import { Route as ApiPublicSarvamAgentContextRouteImport } from './routes/api/public/sarvam/agent/context'
 import { Route as ApiPublicWebhooksExotelMediaTokenRouteImport } from './routes/api/public/webhooks/exotel.media-token'
+import { Route as ApiPublicWebhooksRazorpayPaymentsConnectionIdRouteImport } from './routes/api/public/webhooks/razorpay-payments.$connectionId'
 import { Route as ApiPublicSarvamAgentToolsToolRouteImport } from './routes/api/public/sarvam/agent/tools.$tool'
 
 const IndexRoute = IndexRouteImport.update({
@@ -585,6 +586,12 @@ const ApiPublicWebhooksExotelMediaTokenRoute =
     path: '/api/public/webhooks/exotel/media-token',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute =
+  ApiPublicWebhooksRazorpayPaymentsConnectionIdRouteImport.update({
+    id: '/$connectionId',
+    path: '/$connectionId',
+    getParentRoute: () => ApiPublicWebhooksRazorpayPaymentsRoute,
+  } as any)
 const ApiPublicSarvamAgentToolsToolRoute =
   ApiPublicSarvamAgentToolsToolRouteImport.update({
     id: '/api/public/sarvam/agent/tools/$tool',
@@ -674,7 +681,7 @@ export interface FileRoutesByFullPath {
   '/api/public/webhooks/instagram': typeof ApiPublicWebhooksInstagramRoute
   '/api/public/webhooks/livekit': typeof ApiPublicWebhooksLivekitRoute
   '/api/public/webhooks/razorpay': typeof ApiPublicWebhooksRazorpayRoute
-  '/api/public/webhooks/razorpay-payments': typeof ApiPublicWebhooksRazorpayPaymentsRoute
+  '/api/public/webhooks/razorpay-payments': typeof ApiPublicWebhooksRazorpayPaymentsRouteWithChildren
   '/api/public/webhooks/telephony': typeof ApiPublicWebhooksTelephonyRoute
   '/api/public/webhooks/vobiz-answer': typeof ApiPublicWebhooksVobizAnswerRoute
   '/api/public/webhooks/whatsapp': typeof ApiPublicWebhooksWhatsappRoute
@@ -684,6 +691,7 @@ export interface FileRoutesByFullPath {
   '/api/public/integrations/razorpay/callback': typeof ApiPublicIntegrationsRazorpayCallbackRoute
   '/api/public/sarvam/agent/context': typeof ApiPublicSarvamAgentContextRoute
   '/api/public/webhooks/exotel/media-token': typeof ApiPublicWebhooksExotelMediaTokenRoute
+  '/api/public/webhooks/razorpay-payments/$connectionId': typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
   '/api/public/sarvam/agent/tools/$tool': typeof ApiPublicSarvamAgentToolsToolRoute
 }
 export interface FileRoutesByTo {
@@ -763,7 +771,7 @@ export interface FileRoutesByTo {
   '/api/public/webhooks/instagram': typeof ApiPublicWebhooksInstagramRoute
   '/api/public/webhooks/livekit': typeof ApiPublicWebhooksLivekitRoute
   '/api/public/webhooks/razorpay': typeof ApiPublicWebhooksRazorpayRoute
-  '/api/public/webhooks/razorpay-payments': typeof ApiPublicWebhooksRazorpayPaymentsRoute
+  '/api/public/webhooks/razorpay-payments': typeof ApiPublicWebhooksRazorpayPaymentsRouteWithChildren
   '/api/public/webhooks/telephony': typeof ApiPublicWebhooksTelephonyRoute
   '/api/public/webhooks/vobiz-answer': typeof ApiPublicWebhooksVobizAnswerRoute
   '/api/public/webhooks/whatsapp': typeof ApiPublicWebhooksWhatsappRoute
@@ -773,6 +781,7 @@ export interface FileRoutesByTo {
   '/api/public/integrations/razorpay/callback': typeof ApiPublicIntegrationsRazorpayCallbackRoute
   '/api/public/sarvam/agent/context': typeof ApiPublicSarvamAgentContextRoute
   '/api/public/webhooks/exotel/media-token': typeof ApiPublicWebhooksExotelMediaTokenRoute
+  '/api/public/webhooks/razorpay-payments/$connectionId': typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
   '/api/public/sarvam/agent/tools/$tool': typeof ApiPublicSarvamAgentToolsToolRoute
 }
 export interface FileRoutesById {
@@ -858,7 +867,7 @@ export interface FileRoutesById {
   '/api/public/webhooks/instagram': typeof ApiPublicWebhooksInstagramRoute
   '/api/public/webhooks/livekit': typeof ApiPublicWebhooksLivekitRoute
   '/api/public/webhooks/razorpay': typeof ApiPublicWebhooksRazorpayRoute
-  '/api/public/webhooks/razorpay-payments': typeof ApiPublicWebhooksRazorpayPaymentsRoute
+  '/api/public/webhooks/razorpay-payments': typeof ApiPublicWebhooksRazorpayPaymentsRouteWithChildren
   '/api/public/webhooks/telephony': typeof ApiPublicWebhooksTelephonyRoute
   '/api/public/webhooks/vobiz-answer': typeof ApiPublicWebhooksVobizAnswerRoute
   '/api/public/webhooks/whatsapp': typeof ApiPublicWebhooksWhatsappRoute
@@ -868,6 +877,7 @@ export interface FileRoutesById {
   '/api/public/integrations/razorpay/callback': typeof ApiPublicIntegrationsRazorpayCallbackRoute
   '/api/public/sarvam/agent/context': typeof ApiPublicSarvamAgentContextRoute
   '/api/public/webhooks/exotel/media-token': typeof ApiPublicWebhooksExotelMediaTokenRoute
+  '/api/public/webhooks/razorpay-payments/$connectionId': typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
   '/api/public/sarvam/agent/tools/$tool': typeof ApiPublicSarvamAgentToolsToolRoute
 }
 export interface FileRouteTypes {
@@ -964,6 +974,7 @@ export interface FileRouteTypes {
     | '/api/public/integrations/razorpay/callback'
     | '/api/public/sarvam/agent/context'
     | '/api/public/webhooks/exotel/media-token'
+    | '/api/public/webhooks/razorpay-payments/$connectionId'
     | '/api/public/sarvam/agent/tools/$tool'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -1053,6 +1064,7 @@ export interface FileRouteTypes {
     | '/api/public/integrations/razorpay/callback'
     | '/api/public/sarvam/agent/context'
     | '/api/public/webhooks/exotel/media-token'
+    | '/api/public/webhooks/razorpay-payments/$connectionId'
     | '/api/public/sarvam/agent/tools/$tool'
   id:
     | '__root__'
@@ -1147,6 +1159,7 @@ export interface FileRouteTypes {
     | '/api/public/integrations/razorpay/callback'
     | '/api/public/sarvam/agent/context'
     | '/api/public/webhooks/exotel/media-token'
+    | '/api/public/webhooks/razorpay-payments/$connectionId'
     | '/api/public/sarvam/agent/tools/$tool'
   fileRoutesById: FileRoutesById
 }
@@ -1190,7 +1203,7 @@ export interface RootRouteChildren {
   ApiPublicWebhooksInstagramRoute: typeof ApiPublicWebhooksInstagramRoute
   ApiPublicWebhooksLivekitRoute: typeof ApiPublicWebhooksLivekitRoute
   ApiPublicWebhooksRazorpayRoute: typeof ApiPublicWebhooksRazorpayRoute
-  ApiPublicWebhooksRazorpayPaymentsRoute: typeof ApiPublicWebhooksRazorpayPaymentsRoute
+  ApiPublicWebhooksRazorpayPaymentsRoute: typeof ApiPublicWebhooksRazorpayPaymentsRouteWithChildren
   ApiPublicWebhooksTelephonyRoute: typeof ApiPublicWebhooksTelephonyRoute
   ApiPublicWebhooksVobizAnswerRoute: typeof ApiPublicWebhooksVobizAnswerRoute
   ApiPublicWebhooksWhatsappRoute: typeof ApiPublicWebhooksWhatsappRoute
@@ -1841,6 +1854,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicWebhooksExotelMediaTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/webhooks/razorpay-payments/$connectionId': {
+      id: '/api/public/webhooks/razorpay-payments/$connectionId'
+      path: '/$connectionId'
+      fullPath: '/api/public/webhooks/razorpay-payments/$connectionId'
+      preLoaderRoute: typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRouteImport
+      parentRoute: typeof ApiPublicWebhooksRazorpayPaymentsRoute
+    }
     '/api/public/sarvam/agent/tools/$tool': {
       id: '/api/public/sarvam/agent/tools/$tool'
       path: '/api/public/sarvam/agent/tools/$tool'
@@ -1990,6 +2010,21 @@ const AuthRouteChildren: AuthRouteChildren = {
 
 const AuthRouteWithChildren = AuthRoute._addFileChildren(AuthRouteChildren)
 
+interface ApiPublicWebhooksRazorpayPaymentsRouteChildren {
+  ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute: typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
+}
+
+const ApiPublicWebhooksRazorpayPaymentsRouteChildren: ApiPublicWebhooksRazorpayPaymentsRouteChildren =
+  {
+    ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute:
+      ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute,
+  }
+
+const ApiPublicWebhooksRazorpayPaymentsRouteWithChildren =
+  ApiPublicWebhooksRazorpayPaymentsRoute._addFileChildren(
+    ApiPublicWebhooksRazorpayPaymentsRouteChildren,
+  )
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
@@ -2032,7 +2067,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicWebhooksLivekitRoute: ApiPublicWebhooksLivekitRoute,
   ApiPublicWebhooksRazorpayRoute: ApiPublicWebhooksRazorpayRoute,
   ApiPublicWebhooksRazorpayPaymentsRoute:
-    ApiPublicWebhooksRazorpayPaymentsRoute,
+    ApiPublicWebhooksRazorpayPaymentsRouteWithChildren,
   ApiPublicWebhooksTelephonyRoute: ApiPublicWebhooksTelephonyRoute,
   ApiPublicWebhooksVobizAnswerRoute: ApiPublicWebhooksVobizAnswerRoute,
   ApiPublicWebhooksWhatsappRoute: ApiPublicWebhooksWhatsappRoute,

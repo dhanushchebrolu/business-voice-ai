@@ -270,6 +270,8 @@ async function processPaymentNotification(
     .maybeSingle();
   if (error) throw error;
   if (!pr) return { status: "skipped", reason: "payment_request_not_found" };
+  // Standalone payment links (no booking) never get booking notifications.
+  if (!pr.booking_id) return { status: "skipped", reason: "payment_request_not_found" };
   const fetchImpl = deps.fetchImpl ?? fetch;
 
   if (row.kind === "payment_link") {

@@ -74,6 +74,9 @@ function world(over: { notificationsEnabled?: boolean } = {}) {
         id: "rzp-conn-1",
         organization_id: "org-1",
         business_id: "biz-1",
+        mode: "test",
+        auth_type: "oauth",
+        use_for_agents: true,
         connection_status: "CONNECTED",
         razorpay_account_id: "acc_123",
         encrypted_credentials: encryptRazorpayCredential(

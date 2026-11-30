@@ -33,6 +33,24 @@ async function resolveOrgId(context: { supabase: unknown; userId: string }): Pro
   return membership.organization_id;
 }
 
+/** Like resolveOrgId, for actions that store credentials or change how agents collect money: owners and admins only. */
+async function resolveAdminOrgId(context: { supabase: unknown; userId: string }): Promise<string> {
+  const supabase = context.supabase as import("@supabase/supabase-js").SupabaseClient<
+    import("@/integrations/supabase/types").Database
+  >;
+  const { data: membership } = await supabase
+    .from("organization_members")
+    .select("organization_id, role")
+    .eq("user_id", context.userId)
+    .limit(1)
+    .maybeSingle();
+  if (!membership) throw new Error("No workspace found for your account.");
+  if (membership.role !== "owner" && membership.role !== "admin") {
+    throw new Error("Only a workspace owner or admin can change Razorpay settings.");
+  }
+  return membership.organization_id;
+}
+
 async function assertBusinessOwnership(
   supabaseAdmin: import("@supabase/supabase-js").SupabaseClient<
     import("@/integrations/supabase/types").Database
@@ -65,7 +83,7 @@ export const listRazorpayConnections = createServerFn({ method: "GET" })
     const { data, error } = await context.supabase
       .from("razorpay_connections")
       .select(
-        "id, business_id, connection_status, merchant_status, razorpay_account_id, business_name, display_name, email, phone, connected_at, last_verified_at, disconnected_at, last_error, updated_at",
+        "id, business_id, mode, auth_type, key_id, use_for_agents, connection_status, merchant_status, razorpay_account_id, business_name, display_name, email, phone, connected_at, last_verified_at, disconnected_at, last_error, updated_at",
       )
       .eq("organization_id", organizationId)
       .order("created_at", { ascending: false });
@@ -84,7 +102,9 @@ export const getRazorpayIntegrationStatus = createServerFn({ method: "GET" })
   .handler(async () => {
     const { validateRazorpayEnv } = await import("@/lib/razorpay/razorpay-config.server");
     const { allPresent } = validateRazorpayEnv();
-    return { configured: allPresent };
+    const { liveLinksEnabled } = await import("@/lib/payments/payment-request-service.server");
+    // `configured` is OAuth only; API-key connections need no deployment setup.
+    return { configured: allPresent, liveLinksEnabled: liveLinksEnabled() };
   });
 
 const startInputSchema = z.object({ businessId: z.string().uuid() });
@@ -192,4 +212,96 @@ export const listOrgBusinessesForRazorpay = createServerFn({ method: "GET" })
       .order("created_at");
     if (error) throw error;
     return data ?? [];
+  });
+
+const modeSchema = z.enum(["test", "live"]);
+
+const apiKeyInputSchema = z.object({
+  businessId: z.string().uuid(),
+  mode: modeSchema,
+  keyId: z.string().trim().min(1).max(100),
+  keySecret: z.string().trim().min(1).max(200),
+  webhookSecret: z.string().trim().min(1).max(200),
+});
+
+/**
+ * Connects a business's own Razorpay account with its Key ID and Key Secret,
+ * for exactly one mode. The key must belong to that mode and work (checked
+ * with one read-only Razorpay call) before anything is stored, encrypted.
+ * Returns only the connection id: the secrets never travel back.
+ */
+export const connectRazorpayWithApiKey = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => apiKeyInputSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const organizationId = await resolveAdminOrgId(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    await assertBusinessOwnership(supabaseAdmin, organizationId, data.businessId);
+    const { connectRazorpayApiKey } = await import("@/lib/razorpay/razorpay-connection.server");
+    const { connectionId } = await connectRazorpayApiKey(supabaseAdmin, {
+      organizationId,
+      ...data,
+    });
+    return { connectionId };
+  });
+
+const agentConnectionSchema = z.object({
+  businessId: z.string().uuid(),
+  /** null: AI agents may not create payment links for this business. */
+  connectionId: z.string().uuid().nullable(),
+  confirmLive: z.boolean().optional(),
+});
+
+/**
+ * Chooses which of a business's Razorpay connections (test or live) its AI
+ * agents create payment links on, or none. Choosing the live connection
+ * needs explicit confirmation; live links additionally stay impossible while
+ * the deployment's RAZORPAY_LIVE_PAYMENT_LINKS_ENABLED switch is off.
+ */
+export const setRazorpayAgentConnection = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => agentConnectionSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const organizationId = await resolveAdminOrgId(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    await assertBusinessOwnership(supabaseAdmin, organizationId, data.businessId);
+
+    if (data.connectionId) {
+      const { data: connection, error } = await supabaseAdmin
+        .from("razorpay_connections")
+        .select("id, organization_id, business_id, mode, connection_status")
+        .eq("id", data.connectionId)
+        .maybeSingle();
+      if (error) throw error;
+      if (
+        !connection ||
+        connection.organization_id !== organizationId ||
+        connection.business_id !== data.businessId
+      ) {
+        throw new Error("That connection does not belong to this business.");
+      }
+      if (connection.connection_status !== "CONNECTED") {
+        throw new Error("Connect this Razorpay account before using it for AI agents.");
+      }
+      if (connection.mode === "live" && data.confirmLive !== true) {
+        throw new Error("Confirm that AI agents may send real (live) payment links.");
+      }
+    }
+
+    // Unset first: the database allows one agent connection per business.
+    const { error: clearError } = await supabaseAdmin
+      .from("razorpay_connections")
+      .update({ use_for_agents: false })
+      .eq("organization_id", organizationId)
+      .eq("business_id", data.businessId);
+    if (clearError) throw clearError;
+    if (data.connectionId) {
+      const { error: setError } = await supabaseAdmin
+        .from("razorpay_connections")
+        .update({ use_for_agents: true })
+        .eq("id", data.connectionId)
+        .eq("organization_id", organizationId);
+      if (setError) throw setError;
+    }
+    return { ok: true };
   });

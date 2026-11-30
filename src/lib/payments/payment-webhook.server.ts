@@ -47,6 +47,8 @@ export function getCustomerPaymentsWebhookSecret(): string | null {
 }
 
 interface ParsedEntity {
+  /** The merchant account the event is about (top-level `account_id`), when Razorpay sends one. */
+  accountId: string | undefined;
   paymentLinkId: string | undefined;
   orderId: string | undefined;
   paymentId: string | undefined;
@@ -85,6 +87,8 @@ function parseWebhookPayload(raw: string): { eventName: string | undefined; enti
   return {
     eventName,
     entity: {
+      accountId:
+        typeof body["account_id"] === "string" ? (body["account_id"] as string) : undefined,
       // A `payment.failed`/`payment.captured` event on a payment made
       // through a Payment Link commonly carries the link's own id on the
       // payment entity itself (field name unverified live — see the
@@ -113,6 +117,7 @@ type PaymentRequestRow = Database["public"]["Tables"]["payment_requests"]["Row"]
 async function resolvePaymentRequest(
   supabaseAdmin: Client,
   entity: ParsedEntity,
+  connectionId: string | undefined,
 ): Promise<PaymentRequestRow | null> {
   const lookups: {
     column: "provider_payment_link_id" | "provider_order_id" | "provider_payment_id";
@@ -124,11 +129,10 @@ async function resolvePaymentRequest(
   ];
   for (const { column, value } of lookups) {
     if (!value) continue;
-    const { data, error } = await supabaseAdmin
-      .from("payment_requests")
-      .select("*")
-      .eq(column, value)
-      .maybeSingle();
+    let query = supabaseAdmin.from("payment_requests").select("*").eq(column, value);
+    // A per-connection webhook only ever reaches that connection's own requests.
+    if (connectionId) query = query.eq("razorpay_connection_id", connectionId);
+    const { data, error } = await query.maybeSingle();
     if (error) throw error;
     if (data) return data;
   }
@@ -137,6 +141,7 @@ async function resolvePaymentRequest(
 
 async function markWebhookEvent(
   supabaseAdmin: Client,
+  provider: string,
   eventId: string,
   fields: {
     paymentRequestId?: string | undefined;
@@ -152,12 +157,17 @@ async function markWebhookEvent(
       ...(fields.eventType ? { event_type: fields.eventType } : {}),
       ...(fields.error ? { error: fields.error } : {}),
     })
-    .eq("provider", "razorpay_customer_payment")
+    .eq("provider", provider)
     .eq("event_id", eventId);
 }
 
+/** How long a claimed delivery may run before Razorpay's next retry may take it over. */
+const WEBHOOK_LEASE_SECONDS = 60;
+
 export type WebhookOutcome =
   | "duplicate"
+  | "in_progress"
+  | "account_mismatch"
   | "no_matching_request"
   | "amount_mismatch"
   | "currency_mismatch"
@@ -180,10 +190,20 @@ export interface ProcessWebhookResult {
  */
 export async function processRazorpayPaymentWebhook(
   supabaseAdmin: Client,
-  input: { rawBody: string; eventId: string },
+  input: {
+    rawBody: string;
+    eventId: string;
+    /** Set by the per-connection (API-key) route: only this connection's requests may be touched. */
+    connectionId?: string | undefined;
+  },
   consumers: DispatchConsumers,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProcessWebhookResult> {
+  // Per-connection deliveries get their own ledger namespace, so one
+  // merchant's events can never collide with (or pre-empt) another's.
+  const provider = input.connectionId
+    ? `razorpay_customer_payment:${input.connectionId}`
+    : "razorpay_customer_payment";
   let parsedForStorage: unknown;
   try {
     parsedForStorage = JSON.parse(input.rawBody);
@@ -195,30 +215,83 @@ export async function processRazorpayPaymentWebhook(
   // inserted BEFORE any business logic runs, exactly matching the
   // platform-billing webhook's own battle-tested pattern.
   const { error: dedupeError } = await supabaseAdmin.from("payment_webhook_events").insert({
-    provider: "razorpay_customer_payment",
+    provider,
     event_id: input.eventId,
     payload: parsedForStorage as Json,
   });
   if (dedupeError) {
-    if (dedupeError.code === "23505") return { outcome: "duplicate" };
-    throw dedupeError;
+    if (dedupeError.code !== "23505") throw dedupeError;
+    // Seen before. Process it again only if the earlier attempt failed or
+    // died (Razorpay is retrying because we never answered 2xx).
+    const { data: claim, error: claimError } = await supabaseAdmin.rpc(
+      "reclaim_payment_webhook_event",
+      { _provider: provider, _event_id: input.eventId, _lease_seconds: WEBHOOK_LEASE_SECONDS },
+    );
+    if (claimError) throw claimError;
+    if (claim === "in_progress") return { outcome: "in_progress" };
+    if (claim !== "claimed") return { outcome: "duplicate" };
   }
 
+  try {
+    return await applyWebhook(supabaseAdmin, provider, input, consumers, fetchImpl);
+  } catch (err) {
+    // Leave the event open with its error so Razorpay's retry reclaims it.
+    await supabaseAdmin
+      .from("payment_webhook_events")
+      .update({
+        processed_at: null,
+        // Database errors arrive as plain { message } objects, not Error instances.
+        error: (err as { message?: unknown } | null)?.message?.toString() || "Processing failed.",
+      })
+      .eq("provider", provider)
+      .eq("event_id", input.eventId);
+    throw err;
+  }
+}
+
+async function applyWebhook(
+  supabaseAdmin: Client,
+  provider: string,
+  input: { rawBody: string; eventId: string; connectionId?: string | undefined },
+  consumers: DispatchConsumers,
+  fetchImpl: typeof fetch,
+): Promise<ProcessWebhookResult> {
   const { eventName, entity } = parseWebhookPayload(input.rawBody);
 
-  const paymentRequest = await resolvePaymentRequest(supabaseAdmin, entity);
+  const paymentRequest = await resolvePaymentRequest(supabaseAdmin, entity, input.connectionId);
   if (!paymentRequest) {
-    await markWebhookEvent(supabaseAdmin, input.eventId, {
+    await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
       eventType: eventName,
       error: "No matching payment_requests row for any identifier in this payload.",
     });
     return { outcome: "no_matching_request" };
   }
 
-  await markWebhookEvent(supabaseAdmin, input.eventId, {
+  // On the shared (OAuth partner) route, an event naming a merchant account
+  // must be about the account this request's connection belongs to.
+  if (!input.connectionId && entity.accountId) {
+    const { data: connection, error: connectionError } = await supabaseAdmin
+      .from("razorpay_connections")
+      .select("razorpay_account_id")
+      .eq("id", paymentRequest.razorpay_connection_id)
+      .maybeSingle();
+    if (connectionError) throw connectionError;
+    if (connection?.razorpay_account_id !== entity.accountId) {
+      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
+        eventType: eventName,
+        error: "Event account does not match the payment request's Razorpay account.",
+      });
+      return { outcome: "account_mismatch" };
+    }
+  }
+
+  await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
     paymentRequestId: paymentRequest.id,
     eventType: eventName,
   });
+  // Standalone links (no booking) have no downstream booking consumers:
+  // their status still updates below, but no domain event is recorded.
+  const bookingId = paymentRequest.booking_id;
 
   // A captured payment is never regressed by any later event on this
   // request, regardless of what that later event claims.
@@ -236,12 +309,13 @@ export async function processRazorpayPaymentWebhook(
   // untouched (still CREATED/PENDING, still payable) rather than treating
   // a single failed attempt as terminating the whole request.
   if (entity.rawStatus === "failed") {
+    if (!bookingId) return { outcome: "failed" };
     const domainEvent = await recordPaymentDomainEvent(supabaseAdmin, {
       eventType: "PAYMENT_FAILED",
       organizationId: paymentRequest.organization_id,
       businessId: paymentRequest.business_id,
       paymentRequestId: paymentRequest.id,
-      bookingId: paymentRequest.booking_id,
+      bookingId,
       payload: { rawStatus: entity.rawStatus },
     });
     await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
@@ -260,13 +334,13 @@ export async function processRazorpayPaymentWebhook(
       entity.amountPaid !== undefined &&
       entity.amountPaid !== paymentRequest.amount_minor_units
     ) {
-      await markWebhookEvent(supabaseAdmin, input.eventId, {
+      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
         error: `Amount mismatch: payload reported ${entity.amountPaid}, expected ${paymentRequest.amount_minor_units}. Payment NOT captured.`,
       });
       return { outcome: "amount_mismatch" };
     }
     if (entity.currency !== undefined && entity.currency !== paymentRequest.currency) {
-      await markWebhookEvent(supabaseAdmin, input.eventId, {
+      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
         error: `Currency mismatch: payload reported ${entity.currency}, expected ${paymentRequest.currency}. Payment NOT captured.`,
       });
       return { outcome: "currency_mismatch" };
@@ -312,17 +386,18 @@ export async function processRazorpayPaymentWebhook(
       // (booking swept or cancelled) before this capture arrived — either
       // way, this delivery must not apply. bookingStillHeld below still
       // distinguishes the two for the domain-event payload/outcome.
-      await markWebhookEvent(supabaseAdmin, input.eventId, {
+      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
         error:
           "Payment was not captured: the request is no longer open (already captured, or closed as expired/cancelled).",
       });
       return { outcome: "already_captured" };
     }
 
+    if (!bookingId) return { outcome: "captured" };
     const { data: booking, error: bookingError } = await supabaseAdmin
       .from("bookings")
       .select("id, status")
-      .eq("id", paymentRequest.booking_id)
+      .eq("id", bookingId)
       .maybeSingle();
     if (bookingError) throw bookingError;
     const bookingStillHeld = booking?.status === "PENDING_PAYMENT";
@@ -332,7 +407,7 @@ export async function processRazorpayPaymentWebhook(
       organizationId: paymentRequest.organization_id,
       businessId: paymentRequest.business_id,
       paymentRequestId: paymentRequest.id,
-      bookingId: paymentRequest.booking_id,
+      bookingId,
       payload: { rawStatus: entity.rawStatus, amountPaid: entity.amountPaid ?? null },
     });
     await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
@@ -363,13 +438,14 @@ export async function processRazorpayPaymentWebhook(
   if (!closedRow) {
     return { outcome: "ignored" };
   }
+  if (!bookingId) return { outcome: "expired" };
 
   const domainEvent = await recordPaymentDomainEvent(supabaseAdmin, {
     eventType: "PAYMENT_EXPIRED",
     organizationId: paymentRequest.organization_id,
     businessId: paymentRequest.business_id,
     paymentRequestId: paymentRequest.id,
-    bookingId: paymentRequest.booking_id,
+    bookingId,
     payload: { rawStatus: entity.rawStatus },
   });
   await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);

@@ -136,6 +136,14 @@ describe("processRazorpayPaymentWebhook — idempotency", () => {
     const { client, calls } = makeFakeSupabase([
       { table: "payment_webhook_events", op: "insert", result: { error: { code: "23505" } } },
     ]);
+    // The earlier delivery finished: the ledger reports it processed.
+    const reclaims: unknown[] = [];
+    Object.assign(client as object, {
+      rpc: async (name: string, args: unknown) => {
+        reclaims.push({ name, args });
+        return { data: "processed", error: null };
+      },
+    });
     const result = await processRazorpayPaymentWebhook(
       client,
       {
@@ -151,6 +159,12 @@ describe("processRazorpayPaymentWebhook — idempotency", () => {
     );
     assert.equal(result.outcome, "duplicate");
     assert.equal(calls.length, 1);
+    assert.deepEqual(reclaims, [
+      {
+        name: "reclaim_payment_webhook_event",
+        args: { _provider: "razorpay_customer_payment", _event_id: "evt-1", _lease_seconds: 60 },
+      },
+    ]);
   });
 });
 
