@@ -44,6 +44,7 @@
  */
 
 import { TelephonyAdapterError } from "@/lib/telephony/adapter";
+import { assertNotProtected } from "@/lib/protected-customers";
 
 export interface SarvamSyncResult {
   /** false when this agent has no active Sarvam deployment — nothing to sync, not an error. */
@@ -66,10 +67,12 @@ export async function syncPublishedAgentToSarvam(
 
   const { data: agent } = await supabaseAdmin
     .from("agent_configs")
-    .select("id")
+    .select("id, organization_id")
     .eq("business_id", businessId)
     .maybeSingle();
   if (!agent) return { synced: false, deploymentIds: [] };
+  // Before reading its deployments or asking Sarvam anything.
+  assertNotProtected(agent.organization_id, "updating the live Sarvam deployment");
 
   const { data: numbers } = await supabaseAdmin
     .from("phone_numbers")

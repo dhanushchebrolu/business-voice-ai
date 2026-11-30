@@ -525,6 +525,13 @@ describe("response parsing — never fabricates an id the response didn't actual
     );
   });
 
+  test("listCampaigns: an unfamiliar answer is an error, never an empty list", async () => {
+    for (const answer of [{}, { detail: "later" }, { campaigns: "none" }]) {
+      const config = { ...baseConfig, fetchImpl: mockFetch(200, answer) };
+      await assert.rejects(() => listCampaigns(config), TelephonyAdapterError);
+    }
+  });
+
   test("listCampaigns: a malformed campaign entry missing campaign_id throws rather than silently dropping it", async () => {
     const config = { ...baseConfig, fetchImpl: mockFetch(200, { campaigns: [{ name: "no id" }] }) };
     await assert.rejects(() => listCampaigns(config), TelephonyAdapterError);

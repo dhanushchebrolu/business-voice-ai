@@ -29,6 +29,8 @@ export class DeploymentBusyError extends Error {
 export interface DeploymentLock {
   /** Extends the lock; throws DeploymentBusyError if this holder no longer has it. */
   confirm: () => Promise<void>;
+  /** A check to run once the lock is let go; what it throws, `release` throws. */
+  afterRelease: (check: () => Promise<void>) => void;
   release: () => Promise<void>;
 }
 
@@ -80,6 +82,7 @@ export async function acquireDeploymentLock(
 ): Promise<DeploymentLock> {
   const token = randomUUID();
   const held: string[] = [];
+  const checks: (() => Promise<void>)[] = [];
   const release = async () => {
     for (const id of held.splice(0)) {
       let released = false;
@@ -87,6 +90,11 @@ export async function acquireDeploymentLock(
         released = await write(admin, id, token, "release").catch(() => false);
       if (!released) console.error("sarvam_deployment:lock_release_failed", id);
     }
+    // Every check runs; the first failure is the one reported.
+    let failure: { error: unknown } | null = null;
+    for (const check of checks.splice(0))
+      await check().catch((error: unknown) => (failure ??= { error }));
+    if (failure) throw (failure as { error: unknown }).error;
   };
   try {
     // Sorted, so two callers naming the same numbers cannot each hold half.
@@ -100,6 +108,9 @@ export async function acquireDeploymentLock(
   }
   return {
     release,
+    afterRelease: (check) => {
+      checks.push(check);
+    },
     confirm: async () => {
       for (const id of held)
         if (!(await write(admin, id, token, "renew"))) throw new DeploymentBusyError();
@@ -113,11 +124,16 @@ export async function withDeploymentLock<T>(
   work: (lock: DeploymentLock) => Promise<T>,
 ): Promise<T> {
   const lock = await acquireDeploymentLock(admin, numberIds);
+  let result: T;
   try {
-    return await work(lock);
-  } finally {
-    await lock.release();
+    result = await work(lock);
+  } catch (err) {
+    // The checks still run (and still stop a line); the work's own failure is the one reported.
+    await lock.release().catch(() => undefined);
+    throw err;
   }
+  await lock.release();
+  return result;
 }
 
 /**
@@ -127,7 +143,7 @@ export async function withDeploymentLock<T>(
 export async function withOrganizationDeploymentLock<T>(
   admin: Admin,
   organizationId: string,
-  work: () => Promise<T>,
+  work: (lock: DeploymentLock) => Promise<T>,
 ): Promise<T> {
   const { data, error } = await admin
     .from("phone_numbers")

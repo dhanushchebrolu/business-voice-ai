@@ -181,7 +181,10 @@ function pgTest(name: string, fn: (t: TestContext) => void | Promise<void>) {
 describe("existing data survives the migration", () => {
   pgTest("every pre-existing call_logs status row is still present and valid", () => {
     assert.deepEqual(
-      rows(`SELECT status FROM public.call_logs WHERE organization_id = '${ORG}' ORDER BY status;`),
+      // COLLATE "C": byte order, as Array.sort(), whatever the cluster's locale.
+      rows(
+        `SELECT status FROM public.call_logs WHERE organization_id = '${ORG}' ORDER BY status COLLATE "C";`,
+      ),
       [...CALL_STATUSES].sort(),
     );
   });
@@ -189,7 +192,7 @@ describe("existing data survives the migration", () => {
   pgTest("every pre-existing campaign_contacts status row is still present and valid", () => {
     assert.deepEqual(
       rows(
-        `SELECT status FROM public.campaign_contacts WHERE campaign_id = '${CAMPAIGN}' ORDER BY status;`,
+        `SELECT status FROM public.campaign_contacts WHERE campaign_id = '${CAMPAIGN}' ORDER BY status COLLATE "C";`,
       ),
       [...CONTACT_STATUSES].sort(),
     );

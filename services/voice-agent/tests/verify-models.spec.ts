@@ -66,7 +66,13 @@ function fixture(parts: { onnx?: boolean; languages?: boolean; tokenizer?: boole
 function run(script: string, f: Fixture) {
   const r = spawnSync(process.execPath, [script], {
     cwd: join(here, ".."),
-    env: { ...process.env, HOME: f.home, CLICKAI_TRANSFORMERS_CACHE_DIR: f.tf },
+    // os.homedir() reads USERPROFILE on Windows, HOME elsewhere.
+    env: {
+      ...process.env,
+      HOME: f.home,
+      USERPROFILE: f.home,
+      CLICKAI_TRANSFORMERS_CACHE_DIR: f.tf,
+    },
     encoding: "utf8",
     timeout: 60_000,
   });

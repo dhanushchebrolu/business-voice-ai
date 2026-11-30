@@ -58,6 +58,7 @@ class MemoryDb {
     // claim_webhook_event (migration 20261126090000): insert-as-claimed, or take over an
     // unfinished event whose claim expired or recorded an error. Its locking is tested
     // against PostgreSQL in webhook_event_claim_lease.pg.test.ts.
+    if (fn === "authorize_outbound_dial") return { data: { result: "authorized" }, error: null };
     if (fn === "claim_webhook_event") {
       const rows = this.tables["webhook_events"]!;
       const row = rows.find(
@@ -249,6 +250,10 @@ const POLICY = {
 
 function setup() {
   const db = new MemoryDb();
+  db.tables["organizations"] = ["org_1", "org_2"].map((id) => ({
+    id,
+    lifecycle_status: "active",
+  }));
   db.tables["call_logs"]!.push({
     id: CALL_ID,
     organization_id: "org_1",

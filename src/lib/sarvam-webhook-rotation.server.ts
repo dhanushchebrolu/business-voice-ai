@@ -1,11 +1,14 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   DeploymentBusyError,
   withOrganizationDeploymentLock,
+  type DeploymentLock,
 } from "./sarvam-deployment-lock.server.ts";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { normalizeCustomerPhone } from "./phone-number.ts";
 import type { DeploymentView } from "./provisioning-pipeline.server.ts";
+import { answerBlocker, resumeGuarded, ResumeRevoked } from "./sarvam-resume-guard.server.ts";
 
 /**
  * Updates the result-webhook URL (and so its verify_token) on ONE customer's
@@ -313,13 +316,15 @@ async function writeMarker(
 async function underOrganizationLock<T>(
   admin: Admin,
   organizationId: string,
-  work: () => Promise<T>,
+  work: (lock: DeploymentLock) => Promise<T>,
   busy: (detail: string) => T,
 ): Promise<T> {
   try {
     return await withOrganizationDeploymentLock(admin, organizationId, work);
   } catch (err) {
     if (err instanceof DeploymentBusyError) return busy(`${err.message} Nothing was changed.`);
+    // A pause or closure arrived as the lock was let go: it overrides the result.
+    if (err instanceof ResumeRevoked) return busy(redactWebhookSecrets(err.message));
     throw err;
   }
 }
@@ -329,10 +334,11 @@ export async function rotateDeploymentWebhook(
   input: { organizationId: string; confirmPause: boolean },
   deps: WebhookRotationDeps,
 ): Promise<WebhookRotationResult> {
+  assertNotProtected(input.organizationId, "rotating the result webhook");
   return underOrganizationLock(
     admin,
     input.organizationId,
-    () => rotateUnderLock(admin, input, deps),
+    (lock) => rotateUnderLock(admin, input, deps, lock),
     (detail) => ({
       outcome: "refused",
       stage: "precondition",
@@ -354,6 +360,7 @@ async function rotateUnderLock(
   admin: Admin,
   input: { organizationId: string; confirmPause: boolean },
   deps: WebhookRotationDeps,
+  lock: DeploymentLock,
 ): Promise<WebhookRotationResult> {
   const now = deps.now ?? (() => new Date());
   const r: WebhookRotationResult = {
@@ -456,6 +463,17 @@ async function rotateUnderLock(
       "The deployment is active: updating its webhook pauses it for a few seconds (calls are not answered meanwhile). Confirm the pause to continue; nothing was changed.",
     );
 
+  // An update that pauses also resumes: refused where a resume would be.
+  const blocked = wasActive
+    ? await answerBlocker(admin, {
+        organizationId: input.organizationId,
+        deploymentId,
+        phoneNumbers: before.phoneNumbers,
+      })
+    : null;
+  if (blocked)
+    return done("refused", "read_before", `The deployment was not paused or changed: ${blocked}.`);
+
   const recovery: PendingRecovery = {
     deploymentId,
     originalStatus: before.status ?? "unknown",
@@ -516,8 +534,24 @@ async function rotateUnderLock(
   }
   if (wasActive) {
     try {
-      await deps.setDeploymentStatus(deploymentId, "resume");
+      await resumeGuarded(
+        admin,
+        lock,
+        {
+          organizationId: input.organizationId,
+          deploymentId,
+          phoneNumbers: before.phoneNumbers,
+          adapter: deps,
+        },
+        () => deps.setDeploymentStatus(deploymentId, "resume"),
+      );
     } catch (err) {
+      if (err instanceof ResumeRevoked) {
+        r.statusAfter = (await read())?.status ?? null;
+        r.recovery = recovery;
+        await saveRecoveryMarker(admin, [number.id], deploymentId, marker("recovery_required"));
+        return done("recovery_required", "resume", redactWebhookSecrets(err.message));
+      }
       resumeError = redactWebhookSecrets((err as Error).message);
     }
   }
@@ -653,10 +687,11 @@ export async function resumeAfterFailedRotation(
   input: { organizationId: string },
   deps: Pick<WebhookRotationDeps, "getDeployment" | "setDeploymentStatus">,
 ): Promise<ResumeResult> {
+  assertNotProtected(input.organizationId, "resuming a deployment");
   return underOrganizationLock(
     admin,
     input.organizationId,
-    () => resumeUnderLock(admin, input, deps),
+    (lock) => resumeUnderLock(admin, input, deps, lock),
     (detail) => ({
       outcome: "refused",
       stage: "precondition",
@@ -673,6 +708,7 @@ async function resumeUnderLock(
   admin: Admin,
   input: { organizationId: string },
   deps: Pick<WebhookRotationDeps, "getDeployment" | "setDeploymentStatus">,
+  lock: DeploymentLock,
 ): Promise<ResumeResult> {
   const r: ResumeResult = {
     outcome: "refused",
@@ -772,10 +808,31 @@ async function resumeUnderLock(
       `The deployment is ${before.status ?? "in an unknown state"}; not resumed.`,
     );
 
+  const blocked = await answerBlocker(admin, {
+    organizationId: input.organizationId,
+    deploymentId: number.deploymentId,
+    phoneNumbers: before.phoneNumbers,
+  });
+  if (blocked) return done("refused", "read_before", `Not resumed: ${blocked}.`);
+
   let resumeError: string | null = null;
   try {
-    await deps.setDeploymentStatus(number.deploymentId, "resume");
+    await resumeGuarded(
+      admin,
+      lock,
+      {
+        organizationId: input.organizationId,
+        deploymentId: number.deploymentId,
+        phoneNumbers: before.phoneNumbers,
+        adapter: deps,
+      },
+      () => deps.setDeploymentStatus(number.deploymentId, "resume"),
+    );
   } catch (err) {
+    if (err instanceof ResumeRevoked) {
+      r.statusAfter = (await read())?.status ?? null;
+      return done("refused", "resume", redactWebhookSecrets(err.message));
+    }
     resumeError = redactWebhookSecrets((err as Error).message);
   }
   const after = await read();

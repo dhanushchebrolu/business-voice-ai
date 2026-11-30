@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { withOrganizationDeploymentLock } from "./sarvam-deployment-lock.server.ts";
 import type { Database } from "@/integrations/supabase/types";
@@ -107,6 +108,7 @@ export async function applySarvamAgentMapping(
   admin: Admin,
   input: ApplyMappingInput,
 ): Promise<ApplyMappingResult> {
+  assertNotProtected(input.organizationId, "registering an agent");
   const appId = input.sarvamAppId.trim();
   if (!SARVAM_APP_ID_PATTERN.test(appId))
     throw new Error("That does not look like a Sarvam agent id.");
@@ -132,6 +134,7 @@ export async function applySarvamAgentMapping(
   if (!before) throw new Error("Agent not found");
   if (input.organizationId && before.organization_id !== input.organizationId)
     throw new Error("That agent does not belong to this customer.");
+  assertNotProtected(before.organization_id, "registering an agent");
   const write = async () => {
     const { error } = await admin
       .from("agent_configs")
@@ -210,6 +213,7 @@ export async function applySarvamOutboundAgentMapping(
   admin: Admin,
   input: ApplyOutboundMappingInput,
 ): Promise<ApplyOutboundMappingResult> {
+  assertNotProtected(input.organizationId, "registering an outbound agent");
   const appId = input.sarvamAppId.trim();
   if (!SARVAM_APP_ID_PATTERN.test(appId))
     throw new Error("That does not look like a Sarvam agent id.");

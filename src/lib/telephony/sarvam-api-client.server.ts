@@ -437,12 +437,17 @@ export async function listCampaigns(config: SarvamApiClientConfig): Promise<List
     scopedPath(config, "scheduling", "campaigns"),
   );
   const obj = asPlainObject(parsed);
-  const items = obj?.["campaigns"];
-  const list: unknown[] = Array.isArray(items)
-    ? items
-    : Array.isArray(parsed)
-      ? (parsed as unknown[])
-      : [];
+  const list: unknown = Array.isArray(parsed) ? parsed : (obj?.["campaigns"] ?? obj?.["items"]);
+  const total = obj?.["total"];
+  // An unfamiliar or partial answer must never read as "no campaigns": closing a customer
+  // relies on this list to find what may still be dialling. Further pages are not followed.
+  if (
+    !Array.isArray(list) ||
+    obj?.["has_more"] === true ||
+    obj?.["next_page_uri"] ||
+    (typeof total === "number" && total > list.length)
+  )
+    throw new TelephonyAdapterError("Sarvam did not return the complete campaign list.", 502);
   return { campaigns: list.map(parseCampaign), raw: parsed };
 }
 
@@ -466,11 +471,35 @@ export interface UpdateCampaignInput {
     { url?: string | undefined; metadata?: Record<string, unknown> | undefined } | undefined;
 }
 
+/**
+ * Sarvam-paced campaigns are DISABLED: Sarvam would place their calls without ClickAI's own
+ * outbound checks. Nothing in ClickAI may start or resume one, and there is no setting, role or
+ * argument that allows it. Re-enabling needs those checks to cover Sarvam's calls first.
+ */
+export const SARVAM_CAMPAIGN_DISABLED_MESSAGE =
+  "Sarvam-paced campaigns are disabled: ClickAI cannot yet apply outbound authorization, opt-outs, billing, calling hours, the allowlist or call logging to calls Sarvam places. Starting and resuming are refused; stopping still works.";
+
+/** The only statuses ClickAI may ask for: the ones that stop dialling. */
+const STOPPING_CAMPAIGN_STATUSES = new Set([
+  "paused",
+  "pause",
+  "cancelled",
+  "canceled",
+  "cancel",
+  "stopped",
+  "stop",
+]);
+export const isStoppingCampaignStatus = (status: string): boolean =>
+  STOPPING_CAMPAIGN_STATUSES.has(status.trim().toLowerCase());
+
 export async function updateCampaign(
   config: SarvamApiClientConfig,
   campaignId: string,
   input: UpdateCampaignInput,
 ): Promise<SarvamCampaign> {
+  // The last gate before the request leaves, whatever called this.
+  if (input.status !== undefined && !isStoppingCampaignStatus(input.status))
+    throw new TelephonyAdapterError(SARVAM_CAMPAIGN_DISABLED_MESSAGE, 403);
   const body: Record<string, unknown> = {};
   if (input.name !== undefined) body["name"] = input.name;
   if (input.status !== undefined) body["status"] = input.status;
@@ -678,6 +707,16 @@ function buildTransformationJson(t: CohortTransformation): string {
 }
 
 /**
+ * Called before anything that would hand Sarvam contacts to dial. It always throws: Sarvam-paced
+ * campaigns are disabled (SARVAM_CAMPAIGN_DISABLED_MESSAGE) and there is nothing to configure.
+ */
+export function refuseCohortUpload(): void {
+  throw new TelephonyAdapterError(SARVAM_CAMPAIGN_DISABLED_MESSAGE, 403);
+}
+
+/**
+ * DISABLED: refuses before anything is built or sent. The request below is kept for re-enabling.
+ *
  * Multipart upload — deliberately does NOT go through sarvamRequest (which
  * always sets Content-Type: application/json): the browser/runtime's
  * FormData + fetch sets the correct multipart boundary itself, and manually
@@ -687,6 +726,7 @@ export async function uploadCohort(
   config: SarvamApiClientConfig,
   input: UploadCohortInput,
 ): Promise<UploadCohortResult> {
+  refuseCohortUpload();
   const form = new FormData();
   form.append("name", input.cohortName);
   form.append("cohort_file", new Blob([input.csvText], { type: "text/csv" }), "contacts.csv");

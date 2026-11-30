@@ -1,5 +1,9 @@
 # Outbound calling — production readiness (controlled first-call pilot)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Started 2026-11-21. Branch `feature/provisioning-phase1`. Worker `klyro`.
 Production database `eorazvlmqwunmhwviocn`. All production reads in this
 document were read-only (`begin transaction read only … rollback`,

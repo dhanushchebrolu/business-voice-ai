@@ -1,9 +1,8 @@
 name: Test
 
 # Minimal, test-only CI. This workflow never builds a deployable artifact for
-# Cloudflare and never deploys anything — Cloudflare Workers Builds (see
-# DEPLOYMENT.md) remains the only thing that deploys this app, completely
-# independent of this file. `vite build` below is run only as a smoke check
+# Cloudflare and never deploys anything: production releases are manual
+# (docs/production-deployment-runbook.md; Workers Builds are disabled). `vite build` below is run only as a smoke check
 # that the bundle still compiles, with throwaway, non-secret placeholder
 # values for the two VITE_* build-time vars it requires.
 #

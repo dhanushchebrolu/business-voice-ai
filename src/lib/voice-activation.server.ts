@@ -7,6 +7,7 @@ import {
   type RunProvisioningResult,
 } from "./provisioning-runs.server.ts";
 import { businessSetupProblems, type PipelineDeps } from "./provisioning-pipeline.server.ts";
+import { customerLineNotice } from "./number-line-state.ts";
 
 /**
  * The customer's submission of their business setup ("Submit setup" / "Activate Number" on the
@@ -51,7 +52,7 @@ export async function loadActivationView(admin: Admin, orgId: string): Promise<A
   const { data: numbers, error: numError } = await admin
     .from("phone_numbers")
     .select(
-      "e164, status, inbound_enabled, provider_deployment_id, verified_deployment_id, created_at",
+      "e164, status, inbound_enabled, provider_deployment_id, verified_deployment_id, created_at, metadata",
     )
     .eq("organization_id", orgId)
     .eq("provider", "sarvam")
@@ -70,11 +71,13 @@ export async function loadActivationView(admin: Admin, orgId: string): Promise<A
   const view = { ...customerJobView(run, live), numberMasked: maskPhone(number?.e164) };
   const switchedOff =
     number?.status === "suspended" || (number?.status === "active" && !number.inbound_enabled);
-  if (!switchedOff) return view;
+  // An admin pause, or a stop that is not confirmed: never shown as live or ready.
+  const notice = customerLineNotice(number);
+  if (!switchedOff && !notice) return view;
   return {
     ...view,
     phase: "failed",
-    message: NUMBER_OFF_MESSAGE,
+    message: notice ?? NUMBER_OFF_MESSAGE,
     canRetry: false,
     busy: false,
     switchedOff: true,

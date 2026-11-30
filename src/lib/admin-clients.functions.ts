@@ -383,6 +383,36 @@ export const updateClientProfile = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
+/**
+ * Suspend, cancel and archive: the closed state is written first, then campaigns and lines are
+ * paused (closeCustomer). Anything that could not be stopped is audited and returned.
+ */
+async function closeThenPause(
+  admin: PlatformAdmin,
+  params: { orgId: string; from: string; patch: Record<string, unknown>; reason: string },
+) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { closeCustomer } = await import("@/lib/phone-number-assignment.server");
+  const result = await closeCustomer(supabaseAdmin, {
+    organizationId: params.orgId,
+    from: params.from,
+    patch: params.patch,
+  }).catch((err: Error) => {
+    // Rebuilt as a plain Error: a subclass does not survive the server-function boundary.
+    throw new Error(err.message);
+  });
+  if (result.incomplete.length)
+    await writeAudit(admin, {
+      action: "CUSTOMER_PAUSE_INCOMPLETE",
+      entityType: "organization",
+      entityId: params.orgId,
+      organizationId: params.orgId,
+      newValue: { ...result, intended: params.patch["lifecycle_status"] },
+      reason: params.reason,
+    });
+  return result;
+}
+
 /** Moves a client through the lifecycle and keeps account status in step. */
 export const setClientLifecycle = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -402,19 +432,37 @@ export const setClientLifecycle = createServerFn({ method: "POST" })
       .eq("id", data.orgId)
       .maybeSingle();
 
+    if (!before) throw new Error("Client not found");
     const patch: Record<string, unknown> = { lifecycle_status: data.status };
     if (data.status === "provisioning") patch["provisioned_at"] = new Date().toISOString();
     if (data.status === "active") {
       patch["activated_at"] = new Date().toISOString();
       patch["crm_stage"] = "customer";
     }
-    if (data.status === "archived") patch["archived_at"] = new Date().toISOString();
+    // Not on a retry of an already archived customer: the first date stands.
+    if (data.status === "archived" && before.lifecycle_status !== "archived")
+      patch["archived_at"] = new Date().toISOString();
 
-    const { error } = await supabaseAdmin
-      .from("organizations")
-      .update(patch as never)
-      .eq("id", data.orgId);
-    if (error) throw error;
+    const { CLOSED_LIFECYCLES } = await import("@/lib/voice-provisioning-job");
+    let incomplete: string[] = [];
+    if (CLOSED_LIFECYCLES.includes(data.status)) {
+      ({ incomplete } = await closeThenPause(admin, {
+        orgId: data.orgId,
+        from: before.lifecycle_status,
+        patch,
+        reason: data.reason,
+      }));
+    } else {
+      const { data: moved, error } = await supabaseAdmin
+        .from("organizations")
+        .update(patch as never)
+        .eq("id", data.orgId)
+        // Only from the state just read: never over a closure made meanwhile.
+        .eq("lifecycle_status", before.lifecycle_status)
+        .select("id");
+      if (error) throw error;
+      if (!moved?.length) throw new Error("The customer changed; reload and try again.");
+    }
 
     await recordEvent(
       data.orgId,
@@ -432,7 +480,7 @@ export const setClientLifecycle = createServerFn({ method: "POST" })
       newValue: patch,
       reason: data.reason,
     });
-    return { ok: true as const };
+    return { ok: true as const, incomplete };
   });
 
 /**
@@ -463,14 +511,12 @@ export const archiveClient = createServerFn({ method: "POST" })
       throw new Error("Confirmation does not match the Client ID or business name");
     }
 
-    const { error } = await supabaseAdmin
-      .from("organizations")
-      .update({
-        lifecycle_status: "archived",
-        archived_at: new Date().toISOString(),
-      })
-      .eq("id", data.orgId);
-    if (error) throw error;
+    const { incomplete } = await closeThenPause(admin, {
+      orgId: data.orgId,
+      from: org.lifecycle_status,
+      patch: { lifecycle_status: "archived", archived_at: new Date().toISOString() },
+      reason: data.reason,
+    });
 
     await supabaseAdmin
       .from("organization_invitations")
@@ -488,7 +534,7 @@ export const archiveClient = createServerFn({ method: "POST" })
       newValue: { lifecycle_status: "archived" },
       reason: data.reason,
     });
-    return { ok: true as const };
+    return { ok: true as const, incomplete };
   });
 
 /* ------------------------------------------------------------------ */
@@ -553,15 +599,19 @@ export const handoverClient = createServerFn({ method: "POST" })
       throw new Error(reasons.join(" "));
     }
 
-    const { error } = await supabaseAdmin
+    const { data: handed, error } = await supabaseAdmin
       .from("organizations")
       .update({
         lifecycle_status: "active",
         activated_at: new Date().toISOString(),
         crm_stage: "customer",
       })
-      .eq("id", data.orgId);
+      .eq("id", data.orgId)
+      // Only from the "ready" just checked: never over a closure made meanwhile.
+      .eq("lifecycle_status", "ready")
+      .select("id");
     if (error) throw error;
+    if (!handed?.length) throw new Error("The customer changed; reload and try again.");
 
     await recordEvent(
       data.orgId,
@@ -683,17 +733,18 @@ export const lockCustomerAccount = createServerFn({ method: "POST" })
     if (!before) throw new Error("Client not found");
     if (before.lifecycle_status === "suspended") throw new Error("This customer is already locked");
 
-    const { error } = await supabaseAdmin
-      .from("organizations")
-      .update({
+    const { incomplete } = await closeThenPause(admin, {
+      orgId: data.orgId,
+      from: before.lifecycle_status,
+      patch: {
         lifecycle_status: "suspended",
         pre_suspension_status: before.lifecycle_status,
         locked_reason: data.reason,
         locked_at: new Date().toISOString(),
         locked_by: admin.userId,
-      })
-      .eq("id", data.orgId);
-    if (error) throw error;
+      },
+      reason: data.reason,
+    });
 
     await recordEvent(
       data.orgId,
@@ -711,7 +762,7 @@ export const lockCustomerAccount = createServerFn({ method: "POST" })
       newValue: { lifecycle_status: "suspended" },
       reason: data.reason,
     });
-    return { ok: true as const };
+    return { ok: true as const, incomplete };
   });
 
 /** Restores a customer locked by lockCustomerAccount to their prior lifecycle state. */
@@ -741,7 +792,7 @@ export const unlockCustomerAccount = createServerFn({ method: "POST" })
     // billing, configuration and provider checks (feature_locked()).
     const restored = before.pre_suspension_status ?? "ready";
 
-    const { error } = await supabaseAdmin
+    const { data: unlocked, error } = await supabaseAdmin
       .from("organizations")
       .update({
         lifecycle_status: restored,
@@ -750,8 +801,12 @@ export const unlockCustomerAccount = createServerFn({ method: "POST" })
         locked_at: null,
         locked_by: null,
       })
-      .eq("id", data.orgId);
+      .eq("id", data.orgId)
+      // Never over a cancellation or archive made meanwhile.
+      .eq("lifecycle_status", "suspended")
+      .select("id");
     if (error) throw error;
+    if (!unlocked?.length) throw new Error("The customer changed; reload and try again.");
 
     await recordEvent(
       data.orgId,
@@ -1112,7 +1167,8 @@ export const acceptInvitation = createServerFn({ method: "POST" })
       await supabaseAdmin
         .from("organizations")
         .update({ lifecycle_status: "active", activated_at: new Date().toISOString() })
-        .eq("id", org.id);
+        .eq("id", org.id)
+        .eq("lifecycle_status", "ready");
     } else if (org.lifecycle_status === "not_provisioned") {
       // The customer has now registered against a provisioned workspace —
       // move them out of the pre-signup state and into the setup-payment
@@ -1121,7 +1177,8 @@ export const acceptInvitation = createServerFn({ method: "POST" })
       await supabaseAdmin
         .from("organizations")
         .update({ lifecycle_status: "setup_payment_pending" })
-        .eq("id", org.id);
+        .eq("id", org.id)
+        .eq("lifecycle_status", "not_provisioned");
     }
 
     await recordEvent(org.id, "access", "Invitation accepted", email, email);

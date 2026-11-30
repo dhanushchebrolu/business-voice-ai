@@ -1,7 +1,8 @@
 -- Rollback of 20261204090000_operator_bridge_token_scope.sql.
--- NOT run automatically. Run only after rolling the code back to a version that does not read
--- the scope columns. Every live token is revoked first: older code would treat a scoped token as
--- valid for every customer.
+-- NOT run automatically. Permitted only while the build that was live before the release still
+-- serves all traffic (an abandoned release). PROHIBITED once the release Worker is deployed
+-- (docs/production-deployment-runbook.md, step 15). Every live
+-- token is revoked first: older code would treat a scoped token as valid for every customer.
 
 UPDATE public.operator_bridge_tokens SET revoked_at = now() WHERE revoked_at IS NULL;
 

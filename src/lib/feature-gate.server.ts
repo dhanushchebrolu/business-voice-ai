@@ -53,10 +53,17 @@ async function callFeatureLockedRpc(orgId: string, feature: FeatureKey): Promise
   return supabaseAdmin.rpc("feature_locked", { _org: orgId, _feature: feature });
 }
 
+async function readClosedReason(orgId: string): Promise<string | null> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { closedCustomerReason } = await import("./sarvam-resume-guard.server.ts");
+  return closedCustomerReason(supabaseAdmin, orgId);
+}
+
 export async function checkFeatureAccess(
   orgId: string,
   feature: FeatureKey,
   rpc: (orgId: string, feature: FeatureKey) => Promise<FeatureRpcResult> = callFeatureLockedRpc,
+  closedReason: (orgId: string) => Promise<string | null> = readClosedReason,
 ): Promise<FeatureGateResult> {
   // TEMPORARY BACKEND TESTING BYPASS — REMOVE BEFORE PRODUCTION BILLING ENABLEMENT
   //
@@ -74,12 +81,20 @@ export async function checkFeatureAccess(
   //   - agent-configuration validation (telephony-runtime.ts) or webhook
   //     signature verification (exotel-provider.ts) — neither calls this
   //     function at all.
-  // Sets `allowed: true` for every org/feature, unconditionally, whenever
-  // BYPASS_BILLING_GATES=true is set on the Worker. Must never be enabled
-  // in production; remove this block entirely once billing enforcement is
-  // ready to go live.
+  // Sets `allowed: true` for every org/feature whenever
+  // BYPASS_BILLING_GATES=true is set on the Worker, EXCEPT a suspended,
+  // cancelled, archived or unknown customer: this is a billing bypass and
+  // never opens a closed one (a failed read counts as closed). Must never be
+  // enabled in production; remove this block entirely once billing
+  // enforcement is ready to go live.
   if (process.env["BYPASS_BILLING_GATES"] === "true") {
-    return { allowed: true, reason: null };
+    const closed = await closedReason(orgId).catch(() => "unchecked");
+    return closed
+      ? {
+          allowed: false,
+          reason: `${FEATURE_LABEL[feature] ?? feature} is not available for this workspace.`,
+        }
+      : { allowed: true, reason: null };
   }
 
   const { data: locked, error } = await rpc(orgId, feature);
@@ -111,8 +126,9 @@ export async function assertFeatureUnlocked(
   orgId: string,
   feature: FeatureKey,
   rpc?: (orgId: string, feature: FeatureKey) => Promise<FeatureRpcResult>,
+  closedReason?: (orgId: string) => Promise<string | null>,
 ): Promise<void> {
-  const gate = await checkFeatureAccess(orgId, feature, rpc);
+  const gate = await checkFeatureAccess(orgId, feature, rpc, closedReason);
   if (!gate.allowed) {
     throw new Error(gate.reason ?? `${FEATURE_LABEL[feature] ?? feature} is not available.`);
   }

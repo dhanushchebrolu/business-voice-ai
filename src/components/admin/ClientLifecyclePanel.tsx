@@ -13,6 +13,9 @@ import { SectionCard, StatusPill } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ReasonDialog } from "@/components/admin/ReasonDialog";
+import { listPhoneNumbers } from "@/lib/telephony-admin.functions";
+import { describeLineAlert, lineAlertOf } from "@/lib/number-line-state";
+import { useQuery } from "@tanstack/react-query";
 
 /**
  * Lifecycle control for one client, plus archive and the audited support
@@ -43,6 +46,23 @@ export function ClientLifecyclePanel({
   const [supportOpen, setSupportOpen] = useState(false);
 
   const meta = LIFECYCLE[current];
+  const fetchNumbers = useServerFn(listPhoneNumbers);
+  const numbers = useQuery({
+    queryKey: ["client-line-state", orgId],
+    queryFn: () => fetchNumbers({ data: { orgId } }),
+  });
+  const unconfirmed = (numbers.data ?? []).filter((n) => lineAlertOf(n.metadata));
+  const closed = ["suspended", "cancelled", "archived"].includes(current);
+  /** A closure takes effect even when something could not be stopped; say what. */
+  const report = (done: string, incomplete: string[]) => {
+    void numbers.refetch();
+    if (incomplete.length)
+      toast.warning(`${done}, but not everything was stopped`, {
+        description: `${incomplete.join(" ")} Use "Pause lines again" after fixing it.`,
+        duration: 30_000,
+      });
+    else toast.success(done);
+  };
 
   return (
     <SectionCard
@@ -53,6 +73,11 @@ export function ClientLifecyclePanel({
           <Button size="sm" variant="outline" onClick={() => setSupportOpen(true)}>
             <LogIn className="mr-1.5 size-3.5" /> Access dashboard
           </Button>
+          {closed ? (
+            <Button size="sm" variant="outline" onClick={() => setTarget(current)}>
+              Pause lines again
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" onClick={() => setArchiveOpen(true)}>
             <Archive className="mr-1.5 size-3.5" /> Archive client
           </Button>
@@ -63,6 +88,17 @@ export function ClientLifecyclePanel({
         <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
         <span className="text-xs text-muted-foreground">{meta.description}</span>
       </div>
+
+      {numbers.error ? (
+        <p className="mt-3 text-xs text-destructive">
+          The phone lines could not be checked. Do not assume they are stopped.
+        </p>
+      ) : null}
+      {unconfirmed.map((n) => (
+        <p key={n.id} className="mt-3 text-xs text-destructive">
+          {n.e164} is NOT confirmed stopped. {describeLineAlert(lineAlertOf(n.metadata)!)}
+        </p>
+      ))}
 
       <div className="mt-4 flex flex-wrap gap-2">
         {LIFECYCLE_ORDER.filter((s) => s !== "archived").map((s) => (
@@ -82,10 +118,10 @@ export function ClientLifecyclePanel({
         open={target !== null}
         onOpenChange={(open) => !open && setTarget(null)}
         title={`Move ${clientId} to “${target ? LIFECYCLE[target].label : ""}”?`}
-        description="This changes what the customer can reach immediately and is recorded in the audit log."
+        description="This changes what the customer can reach immediately and is recorded in the audit log. Suspending, cancelling or archiving also pauses their campaigns and call lines; reopening does not resume them."
         onConfirm={async (reason) => {
-          await move({ data: { orgId, status: target!, reason } });
-          toast.success("Lifecycle updated");
+          const { incomplete } = await move({ data: { orgId, status: target!, reason } });
+          report("Lifecycle updated", incomplete);
           setTarget(null);
           await onChanged();
         }}
@@ -108,8 +144,8 @@ export function ClientLifecyclePanel({
           />
         }
         onConfirm={async (reason) => {
-          await archive({ data: { orgId, confirmation, reason } });
-          toast.success("Client archived");
+          const { incomplete } = await archive({ data: { orgId, confirmation, reason } });
+          report("Client archived", incomplete);
           setConfirmation("");
           await onChanged();
         }}

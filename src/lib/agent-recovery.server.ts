@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { registeredAgent, type AgentRole } from "./agent-roles.ts";
@@ -117,6 +118,7 @@ export async function releaseAgentId(
   admin: Admin,
   input: { organizationId: string; appId: string; actor: Actor; reason: string; now?: Date },
 ) {
+  assertNotProtected(input.organizationId, "releasing an agent id");
   const appId = input.appId.trim();
   const reason = input.reason.trim();
   if (!SARVAM_APP_ID_PATTERN.test(appId))
@@ -257,6 +259,7 @@ export async function confirmOutboundToolCredentials(
     now?: Date;
   },
 ) {
+  assertNotProtected(input.organizationId, "confirming outbound tool credentials");
   const appId = input.appId.trim();
   const reason = input.reason.trim();
   if (!reason) throw new Error("A reason is required");

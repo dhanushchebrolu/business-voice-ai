@@ -23,6 +23,7 @@
  *   the claim; the sweep closes it only after the claim TTL.
  */
 import { classifyDispatchError } from "./livekit-api.ts";
+import { assertNotProtected, isProtectedCustomer } from "../protected-customers.ts";
 import {
   hasPriorRelationship,
   isOutboundDestinationAllowlisted,
@@ -243,6 +244,12 @@ export async function startOutboundAgentCall(
   if (!role) return fail("not_found", NOT_FOUND);
   if (!OUTBOUND_MANAGER_ROLES.includes(role))
     return fail("forbidden", "Only workspace owners and admins can place AI outbound calls.");
+  if (isProtectedCustomer(orgId))
+    try {
+      assertNotProtected(orgId, "an AI outbound call");
+    } catch (refused) {
+      return fail("forbidden", (refused as Error).message);
+    }
   if (number.provider !== "vobiz")
     return fail("unsupported_number", "AI outbound calls need a Vobiz number connected over SIP.");
 

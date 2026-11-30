@@ -1,5 +1,9 @@
 # GATE C1 — production migration 20261121090000 (campaign context engine)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Status: **executed 2026-11-20 (owner-approved).**
 
 - Migration applied with `docs/gate-c1-execute-20261121090000.sql` (SHA-256

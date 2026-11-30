@@ -1,5 +1,9 @@
 # GATE R5: Smile Dental outbound agent (PREPARATION ONLY)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 > **Update 2026-11-20 (R5 follow-up, commit `8a6e5fb`, not deployed):** D1-D4 approved and applied: outbound template v2 (G1 resolved), a 300 s platform hard maximum, campaign billing caps, voicemail never retried. Final configuration and the manual Sarvam checklist are in §9 and supersede §2.6, §5 and §8 where they differ.
 
 Prepared 2026-11-20 for review. Nothing here has been created, cloned, edited, committed or registered. No credential has been issued. All production reads were read-only; Sarvam reads were `agents get` only.

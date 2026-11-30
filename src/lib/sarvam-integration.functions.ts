@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { assertPlatformAdmin, writeAudit } from "@/lib/platform-admin.server";
+import { assertNotProtected } from "@/lib/protected-customers";
 import { isAgentRole, type AgentRole } from "@/lib/agent-roles";
 
 /**
@@ -175,6 +176,7 @@ export const setSarvamTestCallers = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "agents.write");
+    assertNotProtected(data.orgId, "changing the test callers");
     const { normalizeCustomerPhone } = await import("@/lib/phone-number");
     const numbers = [
       ...new Set(

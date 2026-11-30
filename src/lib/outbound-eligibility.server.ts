@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { normalizeCustomerPhone } from "./phone-number.ts";
+import { closedCustomerReason } from "./sarvam-resume-guard.server.ts";
 
 /**
  * Pre-dial eligibility for every outbound call, enforced inside
@@ -68,6 +69,35 @@ export function outboundCallingDisabled(): boolean {
 
 export const OUTBOUND_EMERGENCY_STOP_MESSAGE =
   "Outbound calling is stopped on ClickAI (emergency stop). No new calls are placed and no campaign can start or resume until it is lifted. Calls already in progress are not affected.";
+
+export const OUTBOUND_CUSTOMER_CLOSED_MESSAGE =
+  "Calling is not available for this workspace. No call was placed.";
+
+/** Whether a suspended, cancelled, archived or unknown customer: read fresh. Fails closed. */
+export async function customerClosedForCalls(db: Admin, organizationId: string): Promise<boolean> {
+  return closedCustomerReason(db, organizationId).then(Boolean, () => true);
+}
+
+/**
+ * The last database step before the provider request (authorize_outbound_dial): in one
+ * transaction with the customer row locked, it refuses a closed customer, a locked phone service,
+ * an admin pause, an ineligible number, the emergency stop, a do-not-call destination, a call
+ * outside calling hours or reserved more than 5 minutes ago, and a campaign call whose campaign
+ * no longer runs or claims it; otherwise it authorizes this call once. A change saved before it
+ * is always seen. Fails closed.
+ */
+export async function authorizeOutboundDial(db: Admin, callId: string): Promise<boolean> {
+  try {
+    const rpc = db.rpc.bind(db) as unknown as (
+      fn: string,
+      args: Record<string, unknown>,
+    ) => PromiseLike<{ data: unknown; error: unknown }>;
+    const { data, error } = await rpc("authorize_outbound_dial", { _call_id: callId });
+    return !error && (data as { result?: string } | null)?.result === "authorized";
+  } catch {
+    return false;
+  }
+}
 
 /** False-y spellings PostgreSQL's text-to-boolean cast accepts (admission reads `(value ->> 'enabled')::boolean`). */
 const PG_FALSE = new Set(["false", "f", "no", "n", "off", "0"]);

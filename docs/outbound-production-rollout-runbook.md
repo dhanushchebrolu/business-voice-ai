@@ -1,5 +1,9 @@
 # Outbound single calls: production rollout runbook
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Prepared 2026-11-19 from read-only checks of production. **Nothing in this document has been executed.** Every step marked GATE needs its own explicit approval. Background: `docs/outbound-calling.md` (how it works) and `docs/outbound-single-call-go-live.md` (Sarvam v6 gates).
 
 ## 1. Preflight results (read-only, 2026-11-19)

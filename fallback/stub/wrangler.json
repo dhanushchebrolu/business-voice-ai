@@ -1,0 +1,28 @@
+{
+  "name": "klyro",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-09-16",
+  "keep_vars": true,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CALL_SESSION",
+        "class_name": "CallSessionDurableObject"
+      },
+      {
+        "name": "VOBIZ_CALL_SESSION",
+        "class_name": "VobizCallSessionDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1-call-session",
+      "new_sqlite_classes": ["CallSessionDurableObject"]
+    },
+    {
+      "tag": "v2-vobiz-call-session",
+      "new_sqlite_classes": ["VobizCallSessionDurableObject"]
+    }
+  ]
+}

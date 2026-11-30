@@ -93,8 +93,13 @@ export function CustomerControlPanel({
 
   const run = async (reason: string) => {
     if (action === "lock") {
-      await lock({ data: { orgId, reason } });
-      toast.success("Customer locked — all services blocked, data preserved");
+      const { incomplete } = await lock({ data: { orgId, reason } });
+      if (incomplete.length)
+        toast.warning("Customer locked, but not everything was stopped", {
+          description: `${incomplete.join(" ")} Use "Pause lines again" under Lifecycle & access.`,
+          duration: 30_000,
+        });
+      else toast.success("Customer locked — all services blocked, data preserved");
     } else if (action === "unlock") {
       await unlock({ data: { orgId, reason } });
       toast.success("Customer unlocked — restored to prior stage");

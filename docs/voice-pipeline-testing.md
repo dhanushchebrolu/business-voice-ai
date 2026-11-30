@@ -183,7 +183,7 @@ Set as real (not placeholder) values, on the deployed Worker:
 | `EXOTEL_SUBDOMAIN` | Defaults to `api.exotel.com` — override only for a region-specific subdomain |
 | `SARVAM_API_KEY` | Sarvam STT/LLM/TTS |
 | `TELEPHONY_WEBHOOK_BASE_URL` | Public base URL Exotel's status callback and this repo's own webhook route resolve against |
-| Wrangler `CALL_SESSION` Durable Object binding | Already declared in `wrangler.json`; deploy normally with `wrangler deploy` and it is provisioned automatically |
+| Wrangler `CALL_SESSION` Durable Object binding | Already declared in `wrangler.json`; it is provisioned automatically on deploy (production: `production-deployment-runbook.md` only) |
 
 ### Exotel dashboard configuration (one-time, per Exotel account)
 

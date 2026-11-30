@@ -1,5 +1,9 @@
 # Vobiz webhook-token rotation and Exotel retirement
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Status: **prepared, not executed.** Every step that changes a credential, a
 Worker version or a provider setting needs explicit approval.
 

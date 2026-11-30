@@ -162,6 +162,9 @@ describe("checkFeatureAccess / assertFeatureUnlocked — RPC branching", () => {
 });
 
 describe("BYPASS_BILLING_GATES — temporary backend testing bypass (do not enable in production)", () => {
+  /** The customer-status read the bypass never skips: an open customer. */
+  const open = async () => null;
+
   async function withEnv<T>(
     vars: Record<string, string | undefined>,
     fn: () => Promise<T>,
@@ -184,7 +187,12 @@ describe("BYPASS_BILLING_GATES — temporary backend testing bypass (do not enab
 
   test("BYPASS_BILLING_GATES=true allows access even when the underlying feature_locked() RPC would say locked", async () => {
     await withEnv({ BYPASS_BILLING_GATES: "true" }, async () => {
-      const gate = await checkFeatureAccess("org-1", "phone", fakeRpc({ data: true, error: null }));
+      const gate = await checkFeatureAccess(
+        "org-1",
+        "phone",
+        fakeRpc({ data: true, error: null }),
+        open,
+      );
       assert.equal(gate.allowed, true);
       assert.equal(gate.reason, null);
     });
@@ -193,7 +201,7 @@ describe("BYPASS_BILLING_GATES — temporary backend testing bypass (do not enab
   test("BYPASS_BILLING_GATES=true skips the RPC call entirely — never even reads the real entitlement state", async () => {
     await withEnv({ BYPASS_BILLING_GATES: "true" }, async () => {
       const { rpc, calls } = recordingRpc({ data: true, error: null });
-      await checkFeatureAccess("org-1", "phone", rpc);
+      await checkFeatureAccess("org-1", "phone", rpc, open);
       assert.equal(
         calls.length,
         0,
@@ -205,7 +213,12 @@ describe("BYPASS_BILLING_GATES — temporary backend testing bypass (do not enab
   test("BYPASS_BILLING_GATES=true covers every platform feature (phone, voice, and everything else), not just one", async () => {
     await withEnv({ BYPASS_BILLING_GATES: "true" }, async () => {
       for (const { key } of PLATFORM_FEATURES) {
-        const gate = await checkFeatureAccess("org-1", key, fakeRpc({ data: true, error: null }));
+        const gate = await checkFeatureAccess(
+          "org-1",
+          key,
+          fakeRpc({ data: true, error: null }),
+          open,
+        );
         assert.equal(gate.allowed, true, `${key} should be allowed while bypassed`);
       }
     });
@@ -213,8 +226,35 @@ describe("BYPASS_BILLING_GATES — temporary backend testing bypass (do not enab
 
   test("assertFeatureUnlocked resolves without throwing while bypassed, even when the RPC says locked", async () => {
     await withEnv({ BYPASS_BILLING_GATES: "true" }, async () => {
-      await assertFeatureUnlocked("org-1", "phone", fakeRpc({ data: true, error: null }));
+      await assertFeatureUnlocked("org-1", "phone", fakeRpc({ data: true, error: null }), open);
       // No throw = success.
+    });
+  });
+
+  for (const status of ["suspended", "cancelled", "archived"])
+    test(`the bypass never opens a ${status} customer, for any feature`, async () => {
+      await withEnv({ BYPASS_BILLING_GATES: "true" }, async () => {
+        const closed = async () => `the customer is ${status}`;
+        for (const { key } of PLATFORM_FEATURES) {
+          const rpc = fakeRpc({ data: false, error: null });
+          assert.equal((await checkFeatureAccess("org-1", key, rpc, closed)).allowed, false, key);
+          await assert.rejects(assertFeatureUnlocked("org-1", key, rpc, closed));
+        }
+      });
+    });
+
+  test("bypassed and the customer's status cannot be read: closed, not open", async () => {
+    await withEnv({ BYPASS_BILLING_GATES: "true" }, async () => {
+      const gate = await checkFeatureAccess(
+        "org-1",
+        "phone",
+        fakeRpc({ data: false, error: null }),
+        async () => {
+          throw new Error("db down");
+        },
+      );
+      assert.equal(gate.allowed, false);
+      assert.doesNotMatch(gate.reason!, /db down|suspended/);
     });
   });
 

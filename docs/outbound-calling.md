@@ -38,7 +38,7 @@ processTelephonyEvent → status transition → finalization (billing + opt-out 
 
 Every rule runs server-side. The UI shows the same reasons in advance (`getOutboundCallingStatus`), but nothing depends on it.
 
-**Campaign paths** (off in production) also obey the kill switch: `dispatchDueCampaigns` (both the scheduled job and the cron route), campaign launch, and an admin starting or resuming a Sarvam-side campaign. The Sarvam-cohort upload applies the test allowlist and refuses the whole cohort if any number is outside it. Campaigns do **not** yet apply calling hours, the prior-relationship rule or the call-length billing cap; those must be added before campaigns are switched on.
+**Campaign paths** (off in production) also obey the kill switch: `dispatchDueCampaigns` (both the scheduled job and the cron route), and campaign launch. **Sarvam-paced campaigns are disabled:** ClickAI refuses to start or resume one (no admin override) and refuses cohort upload, until it enforces outbound authorization, opt-outs, billing, calling hours, the allowlist and call logging on the calls Sarvam places; stopping one still works (`number-and-customer-safety.md`). Campaign calls get calling hours, do-not-call and the admin pause from the database (reservation and final dial check); confirm the prior-relationship rule and the call-length billing cap before campaigns are switched on.
 
 **No other path dials a single call.** The older generic Vobiz/Exotel server function (`initiateOutboundCall`) is retired: it refuses everything and can no longer dial or write. The LiveKit AI-outbound path (`startAgentOutboundCall`, off unless `VOICE_AGENT_OUTBOUND_ENABLED=true`) applies the same kill switch, calling hours, do-not-call and prior-relationship rules. Campaign dispatch stays off.
 
@@ -65,7 +65,7 @@ Each check fails closed: a read error refuses the call. Refusals by the admissio
 
 What ClickAI enforces (internal controls):
 
-- **Do-not-call is permanent per workspace.** A person who opts out on any call (agent variables `opted_out` / `do_not_call`) is added to `contacts.opted_out`, by campaign finalization or, for single calls, by `suppressSingleCallOptOut`. Only an owner/admin can reverse it, with a reason, through `reverse_contact_opt_out` (audited; the database refuses any other clear).
+- **Do-not-call is permanent per workspace.** A person who opts out on any call (agent variables `opted_out` / `do_not_call`) is added to `contacts.opted_out`, by campaign finalization, by `suppressSingleCallOptOut` and, since migration 20261205100000, by the database for any Sarvam call, inbound included (`number-and-customer-safety.md`, Do-not-call). The database also refuses an opted-out number or do-not-contact lead at reservation and again right before the dial. Only an owner/admin can reverse it, with a reason, through `reverse_contact_opt_out` (audited; the database refuses any other clear).
 - **No cold calls (product policy, permanent).** ClickAI's assistant calls only people who already have a relationship with the business. This is intended product policy, not a temporary guard: there is no setting to turn it off, and cold calling is not offered. Each eligible source is something the person or the business did first:
 
   | Source                                           | Why it qualifies                                                                                              |

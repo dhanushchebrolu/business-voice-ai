@@ -326,9 +326,86 @@ GATES[20261205090000] = {
   present: `${memberFn(SAVE_SIG)} AND ${memberFn(LOCK_SIG)}`,
   newColumns: {},
 };
+const CLOSED_FNS = [
+  "outbound_ineligibility(uuid, uuid)",
+  "enforce_outbound_eligibility()",
+  "authorize_outbound_dial(uuid)",
+  "guard_closed_customer_number()",
+  "outbound_admin_paused(uuid)",
+  "outbound_destination_suppressed(uuid, text)",
+  "serialize_with_outbound_dial()",
+  "leads_do_not_contact_guard()",
+  "leads_do_not_contact_truncate_guard()",
+  "apply_call_opt_out(uuid, text)",
+  "opt_out_from_agent_outcome()",
+  "opt_out_from_call_record()",
+];
+/** Called only from inside the database: not even the application's server may call them. */
+const CLOSED_PRIVATE_FNS = [
+  "outbound_admin_paused(uuid)",
+  "outbound_destination_suppressed(uuid, text)",
+  "serialize_with_outbound_dial()",
+  "leads_do_not_contact_guard()",
+  "leads_do_not_contact_truncate_guard()",
+  "apply_call_opt_out(uuid, text)",
+  "call_result_says_opt_out(jsonb)",
+  "opt_out_from_agent_outcome()",
+  "opt_out_from_call_record()",
+];
+const REVERSE_LEAD_SIG = "reverse_lead_opt_out(uuid, uuid, text)";
+const TICKETS = "public.lead_opt_out_reversal_tickets";
+const RESULT_SIG = "call_result_says_opt_out(jsonb)";
+const CLOSED_TRIGGERS = [
+  ["trg_call_logs_outbound_eligibility", "call_logs"],
+  ["trg_phone_numbers_closed_customer", "phone_numbers"],
+  ["trg_phone_numbers_admin_pause", "phone_numbers"],
+  ["trg_phone_numbers_admin_pause_change", "phone_numbers"],
+  ["trg_contacts_outbound_serialize", "contacts"],
+  ["trg_leads_outbound_serialize", "leads"],
+  ["trg_leads_do_not_contact_guard", "leads"],
+  ["trg_leads_do_not_contact_truncate_guard", "leads"],
+  ["trg_sarvam_agent_events_opt_out", "sarvam_agent_events"],
+  ["trg_call_logs_opt_out", "call_logs"],
+];
+/** Nobody signed in or out of the app may call it. */
+const serverOnly = (sig) =>
+  `NOT has_function_privilege('authenticated', 'public.${sig}', 'EXECUTE')
+     AND NOT has_function_privilege('anon', 'public.${sig}', 'EXECUTE')`;
+GATES[20261205100000] = {
+  name: "closed_customer_outbound_guards",
+  previous: "20261205090000",
+  rollback: "docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql",
+  extraTables: SETUP_TABLES,
+  outboundPrecondition: false,
+  approval: true,
+  absent: `${[...CLOSED_FNS, RESULT_SIG, REVERSE_LEAD_SIG].map(gone).join(" AND ")}
+     AND ${noCols("call_logs", ["dial_authorized_at"])}
+     AND to_regclass('${TICKETS}') IS NULL
+     AND NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname IN (${CLOSED_TRIGGERS.map(([n]) => `'${n}'`).join(", ")}))`,
+  present: `${CLOSED_TRIGGERS.map(([n, t]) => trigger(n, t)).join(" AND ")}
+     AND ${cols("call_logs", ["dial_authorized_at"])} = 'dial_authorized_at:timestamp with time zone:YES:-'
+     AND (SELECT bool_and(prosecdef AND proconfig = ARRAY['search_path=""']) FROM pg_proc
+           WHERE oid IN (${CLOSED_FNS.map((s) => `to_regprocedure('public.${s}')`).join(", ")}))
+     AND has_function_privilege('service_role', 'public.authorize_outbound_dial(uuid)', 'EXECUTE')
+     AND ${CLOSED_FNS.map(serverOnly).join(" AND ")}
+     AND ${CLOSED_PRIVATE_FNS.map(
+       (s) =>
+         `${serverOnly(s)} AND NOT has_function_privilege('service_role', 'public.${s}', 'EXECUTE')`,
+     ).join(" AND ")}
+     AND (SELECT prosecdef AND proconfig = ARRAY['search_path=""'] FROM pg_proc WHERE oid = to_regprocedure('public.${REVERSE_LEAD_SIG}'))
+     AND has_function_privilege('authenticated', 'public.${REVERSE_LEAD_SIG}', 'EXECUTE')
+     AND NOT has_function_privilege('anon', 'public.${REVERSE_LEAD_SIG}', 'EXECUTE')
+     AND NOT has_function_privilege('service_role', 'public.${REVERSE_LEAD_SIG}', 'EXECUTE')
+     AND (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('${TICKETS}'))
+     AND NOT has_table_privilege('anon', '${TICKETS}', 'SELECT, INSERT, UPDATE, DELETE')
+     AND NOT has_table_privilege('authenticated', '${TICKETS}', 'SELECT, INSERT, UPDATE, DELETE')
+     AND has_table_privilege('service_role', '${TICKETS}', 'SELECT')
+     AND NOT has_table_privilege('service_role', '${TICKETS}', 'INSERT, UPDATE, DELETE, TRUNCATE')`,
+  newColumns: { call_logs: ["dial_authorized_at"] },
+};
 GATES[20261206090000] = {
   name: "business_setup_guard",
-  previous: "20261205090000",
+  previous: "20261205100000",
   rollback: "docs/production-rollback-20261206090000-business-setup-guard.sql",
   extraTables: SETUP_TABLES,
   outboundPrecondition: false,

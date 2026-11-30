@@ -5,7 +5,7 @@ State on 2026-11-28, from the repository and the build notes. **Nothing here was
 - The master exists: `ClickAI Master (do not deploy)`, id `ClickAI-Mas-002f42d7-604f`, **committed
   version 2** (2026-11-26). Its draft is version 3 with an empty change. Never deployed, no number, no call.
 - Customers are always cloned from the committed version, never the draft.
-- The release code (`f283458`) defaults to that id and version; it is **not deployed**. The live Worker
+- The code from `f283458` onwards defaults to that id and version; it is **not deployed**. The live Worker
   reads only `SARVAM_MASTER_AGENT_APP_ID`, which is not set in production.
 
 ## The specification

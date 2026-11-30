@@ -23,6 +23,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { requestPhoneNumber } from "@/lib/telephony-customer.functions";
 import { activateMyNumber, getMyActivationStatus } from "@/lib/customer-activation.functions";
 import { ActivationProgress } from "@/components/app/ActivationProgress";
+import { customerLineNotice } from "@/lib/number-line-state";
 
 /** Has this org already asked for a number? RLS-scoped (org members read own customer_events) — the same source of truth requestPhoneNumber itself checks, so a page refresh never loses the "request submitted" state. */
 const numberRequestQuery = (orgId: string | undefined) =>
@@ -195,8 +196,12 @@ function NumbersPage() {
       candidateNumber?.outbound_enabled && outboundConfirmed(ws?.agent ?? {}),
     ),
   });
+  // An admin pause or an unfinished change: never shown as live.
+  const lineNotice = customerLineNotice(candidateNumber);
   const directions = agentCallStatus({
-    inboundLive: Boolean(candidateNumber?.status === "active" && candidateNumber?.inbound_enabled),
+    inboundLive: Boolean(
+      !lineNotice && candidateNumber?.status === "active" && candidateNumber?.inbound_enabled,
+    ),
     outboundRegistered: Boolean(registeredAgent(ws?.agent ?? {}, "outbound")),
     outboundConfirmed: outboundConfirmed(ws?.agent ?? {}),
   });
@@ -206,8 +211,13 @@ function NumbersPage() {
       <PageHeader
         title="Phone & AI Voice Service"
         description="One monthly service that gives your business a phone number answered by your AI receptionist."
-        actions={<StatusPill tone={provisioningStatus.tone}>{provisioningStatus.label}</StatusPill>}
+        actions={
+          <StatusPill tone={lineNotice ? "error" : provisioningStatus.tone}>
+            {lineNotice ? "Needs attention" : provisioningStatus.label}
+          </StatusPill>
+        }
       />
+      {lineNotice ? <p className="text-sm text-destructive">{lineNotice}</p> : null}
 
       {!isLoading && !phoneLocked ? (
         <dl className="grid gap-3 sm:grid-cols-2" data-testid="call-directions">
@@ -258,7 +268,9 @@ function NumbersPage() {
                 <>
                   <p className="mt-1.5 font-mono text-xl">{active.e164}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <StatusPill tone="live">{active.status}</StatusPill>
+                    <StatusPill tone={customerLineNotice(active) ? "error" : "live"}>
+                      {customerLineNotice(active) ? "Needs attention" : active.status}
+                    </StatusPill>
                     <StatusPill tone="idle">{active.provider}</StatusPill>
                     <StatusPill tone={active.inbound_enabled ? "live" : "idle"}>
                       Inbound {active.inbound_enabled ? "on" : "off"}

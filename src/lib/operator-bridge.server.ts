@@ -1,3 +1,4 @@
+import { assertNotProtected, isProtectedCustomer } from "./protected-customers.ts";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
@@ -106,6 +107,7 @@ export async function issueBridgeToken(
 }> {
   const run = await openRun(admin, input.runId);
   if (!run) throw new BridgeError("not_found", "No open work order with that id.");
+  assertNotProtected(run.organization_id, "an operator bridge token");
   const role = input.role ?? run.role;
   if (role !== run.role)
     throw new BridgeError("invalid", `That work order is for the ${run.role} agent.`);
@@ -195,6 +197,8 @@ export async function authenticateBridge(
   };
   const { organization_id: organizationId, run_id: runId, agent_role: role } = data;
   if (!organizationId || !runId || !isAgentRole(role)) return revoke();
+  // A protected live customer is never worked on through the bridge, even with an older token.
+  if (isProtectedCustomer(organizationId)) return revoke();
   // A token is only as good as its issuer's rights NOW.
   const { data: issuer, error: issuerError } = await admin
     .from("platform_admins")

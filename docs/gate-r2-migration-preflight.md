@@ -1,5 +1,9 @@
 # GATE R2: production migration preflight (read-only, 2026-11-20)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Migrations: `20261119090000_outbound_call_admission.sql` (M1) and `20261120090000_dual_agent_provisioning.sql` (M2), branch `feature/provisioning-phase1` at `05b727c`. Everything below was read from production inside `begin transaction read only … rollback` (`transaction_read_only = on` confirmed). Nothing was applied, written or deployed.
 
 **Recommendation: GO**, with the §8 procedure (updated 2026-11-20 after B1 was closed by testing on PostgreSQL 17.6; see §10).

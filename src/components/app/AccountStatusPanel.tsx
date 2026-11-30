@@ -17,6 +17,7 @@ import {
 } from "@/lib/workspace";
 import { SectionCard, StatusPill } from "./primitives";
 import { Button } from "@/components/ui/button";
+import { customerLineNotice } from "@/lib/number-line-state";
 
 type ChannelTone = "live" | "idle";
 
@@ -95,9 +96,12 @@ export function AccountStatusPanel({ showChannels = true }: { showChannels?: boo
     {
       icon: PhoneCall,
       label: "Phone",
-      ok: Boolean(activeNumber),
-      tone: activeNumber ? "live" : "idle",
-      hint: activeNumber?.e164 ?? (status === "setup_in_progress" ? meta.label : "Setup required"),
+      ok: Boolean(activeNumber) && !customerLineNotice(activeNumber),
+      tone: activeNumber && !customerLineNotice(activeNumber) ? "live" : "idle",
+      hint:
+        customerLineNotice(activeNumber) ??
+        activeNumber?.e164 ??
+        (status === "setup_in_progress" ? meta.label : "Setup required"),
     },
     {
       icon: Bot,

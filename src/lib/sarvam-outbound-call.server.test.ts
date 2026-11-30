@@ -1,5 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   DESTINATION_LIMIT_MESSAGE,
   HOURLY_LIMIT_MESSAGE,
@@ -42,6 +43,15 @@ let emergencyStop: () => unknown = () => null;
  * (by default the number called the business before, so it qualifies) and the
  * contacts/leads/bookings reads it makes. Never consume scripted results.
  */
+/** What authorize_outbound_dial answers; tests replace it. */
+let dialAuthorization: () => string = () => "authorized";
+
+/** The customer status read; tests replace it. */
+let customerRow: () => QueryResult = () => ({
+  data: { lifecycle_status: "active" },
+  error: null,
+});
+
 function defaultResult(
   table: string,
   type: OpType,
@@ -51,6 +61,7 @@ function defaultResult(
   if (type !== "select") return undefined;
   // The database emergency stop: no row (not stopped) unless a test sets one.
   if (table === "platform_settings") return { data: emergencyStop(), error: null };
+  if (table === "organizations") return customerRow();
   const has = (col: string, value?: unknown) =>
     filters.some(([c, v]) => c === col && (value === undefined || v === value));
   if (table === "call_logs" && has("direction", "inbound"))
@@ -125,6 +136,9 @@ function makeFakeSupabase(
   const admissions: Record<string, unknown>[] = [];
   const client = {
     async rpc(fn: string, args: Record<string, unknown>) {
+      // The final dial authorization; its SQL is tested against PostgreSQL.
+      if (fn === "authorize_outbound_dial")
+        return { data: { result: dialAuthorization() }, error: null };
       if (fn === "admit_single_outbound_call") {
         // The admission reserves the call row: it consumes the test's scripted
         // call_logs insert result, recorded as that insert (its SQL has its own tests).
@@ -440,6 +454,50 @@ describe("sendSarvamInstantOutboundCall — validation before ever dialing", () 
       /outbound Sarvam agent has not been registered/i,
     );
   });
+
+  // M4: a stale or foreign reference left on the number (a botched reassignment) never dials
+  // through another customer's connection or agent.
+  for (const [label, connection, agent, message] of [
+    [
+      "connection",
+      { ...CONNECTION_ROW, organization_id: "org_b" },
+      AGENT_CONFIG_ROW,
+      /connection does not belong to this organization/,
+    ],
+    [
+      "agent",
+      CONNECTION_ROW,
+      { ...AGENT_CONFIG_ROW, organization_id: "org_b" },
+      /agent does not belong to this organization/,
+    ],
+  ] as const) {
+    test(`the number's ${label} belongs to another customer: refused, nothing reserved or sent`, async () => {
+      const { client, calls, admissions } = makeFakeSupabase({
+        phone_numbers: { select: [{ data: PHONE_NUMBER_ROW, error: null }] },
+        telephony_connections: { select: [{ data: connection, error: null }] },
+        agent_configs: { select: [{ data: agent, error: null }] },
+      });
+      let requests = 0;
+      await assert.rejects(
+        withSarvamEnvAndFetch({ status: 200, body: {} }, () => {
+          const mocked = globalThis.fetch;
+          globalThis.fetch = ((...a: Parameters<typeof fetch>) => {
+            requests++;
+            return mocked(...a);
+          }) as typeof fetch;
+          return sendSarvamInstantOutboundCall(client, {
+            now: DAYTIME,
+            phoneNumberId: "num_1",
+            toE164: "+912222222222",
+          });
+        }),
+        message,
+      );
+      assert.equal(requests, 0, "nothing sent to Sarvam");
+      assert.equal(admissions.length, 0, "no call reserved");
+      assert.ok(!calls.some((c) => c.type !== "select"), "nothing written");
+    });
+  }
 });
 
 function scriptForStartFailure(updateRows: unknown[]) {
@@ -1295,5 +1353,145 @@ describe("the number's own outbound switch", () => {
     assert.equal(result, "Outbound calling is disabled on this number.");
     assert.equal(requestBody, undefined);
     assert.equal(calls.filter((c) => c.table !== "phone_numbers").length, 0);
+  });
+});
+
+describe("sendSarvamInstantOutboundCall — a closed customer places no call (admin test call too)", () => {
+  const open = customerRow;
+  const row = (status: string) => () => ({ data: { lifecycle_status: status }, error: null });
+  const attempt = async (client: never) =>
+    withSarvamEnvAndFetch({ status: 200, body: { attempt_id: "att_1" } }, () =>
+      sendSarvamInstantOutboundCall(client, {
+        now: DAYTIME,
+        phoneNumberId: "num_1",
+        toE164: "+912222222222",
+      }).then(
+        () => "dialled",
+        (err: Error) => err.message,
+      ),
+    );
+
+  for (const [name, read] of [
+    ["suspended", row("suspended")],
+    ["cancelled", row("cancelled")],
+    ["archived", row("archived")],
+    ["unknown", () => ({ data: null, error: null })],
+    ["unreadable", () => ({ data: null, error: { message: "db down" } })],
+  ] as const)
+    test(`${name}: refused before anything is reserved or sent`, async () => {
+      const { client, calls, rpcs } = scriptForStartFailure([{ id: "call_1" }]);
+      customerRow = read;
+      try {
+        const { result, requestBody } = await attempt(client);
+        assert.match(String(result), /not available for this workspace/);
+        assert.equal(requestBody, undefined);
+        assert.equal(rpcs.length, 0);
+        assert.ok(!calls.some((c) => c.type !== "select"));
+      } finally {
+        customerRow = open;
+      }
+    });
+
+  test("closed after admission, before the dial: nothing sent, closed as never started", async () => {
+    const { client, calls } = scriptForStartFailure([{ id: "call_1" }]);
+    let reads = 0;
+    customerRow = () => row(++reads === 1 ? "active" : "suspended")();
+    try {
+      const { result, requestBody } = await attempt(client);
+      assert.match(String(result), /not available for this workspace/);
+      assert.equal(requestBody, undefined, "nothing was sent to Sarvam");
+      const update = calls.find((c) => c.table === "call_logs" && c.type === "update")!;
+      const payload = update.payload as Record<string, unknown>;
+      assert.deepEqual(
+        [payload["status"], payload["resolution_source"]],
+        ["failed", "start_failure"],
+      );
+    } finally {
+      customerRow = open;
+    }
+  });
+
+  test("the admin test call goes through this same function", () => {
+    const source = readFileSync(new URL("./sarvam-admin.functions.ts", import.meta.url), "utf8");
+    const from = source.indexOf("export const testSarvamOutboundCall");
+    const body = source.slice(from, source.indexOf("export const ", from + 20));
+    assert.match(body, /await sendSarvamInstantOutboundCall\(supabaseAdmin/);
+    assert.doesNotMatch(body, /createInstantOutbound/);
+  });
+});
+
+describe("sendSarvamInstantOutboundCall — the database has the last word before the dial", () => {
+  const attempt = (client: never) =>
+    withSarvamEnvAndFetch({ status: 200, body: { attempt_id: "att_1" } }, () =>
+      sendSarvamInstantOutboundCall(client, {
+        now: DAYTIME,
+        phoneNumberId: "num_1",
+        toE164: "+912222222222",
+      }).then(
+        () => "dialled",
+        (err: Error) => err.message,
+      ),
+    );
+
+  test("the dial is not authorized: nothing is sent and the call is closed as never started", async () => {
+    const { client, calls } = scriptForStartFailure([{ id: "call_1" }]);
+    dialAuthorization = () => "refused";
+    try {
+      const { result, requestBody } = await attempt(client);
+      assert.match(String(result), /not available for this workspace/);
+      assert.equal(requestBody, undefined, "nothing was sent to Sarvam");
+      const update = calls.find((c) => c.table === "call_logs" && c.type === "update")!;
+      const payload = update.payload as Record<string, unknown>;
+      assert.deepEqual(
+        [payload["status"], payload["resolution_source"]],
+        ["failed", "start_failure"],
+      );
+    } finally {
+      dialAuthorization = () => "authorized";
+    }
+  });
+
+  for (const [reason, said] of [
+    ["opted_out", /do-not-call list/],
+    ["admin_paused", /Outbound calling is paused for this workspace/],
+  ] as const)
+    test(`admission refused by the database (${reason}): said plainly, nothing sent`, async () => {
+      const { client } = makeFakeSupabase({
+        phone_numbers: { select: [{ data: PHONE_NUMBER_ROW, error: null }] },
+        telephony_connections: { select: [{ data: CONNECTION_ROW, error: null }] },
+        agent_configs: { select: [{ data: AGENT_CONFIG_ROW, error: null }] },
+        call_logs: {
+          select: [{ data: null, error: null }],
+          insert: [
+            {
+              data: null,
+              error: { code: "PC002", message: `CUSTOMER_NOT_ELIGIBLE: ${reason}` },
+            },
+          ],
+        },
+      });
+      const { result, requestBody } = await attempt(client);
+      assert.match(String(result), said);
+      assert.equal(requestBody, undefined);
+    });
+
+  test("admission refused by the database for a closed customer: said plainly, nothing sent", async () => {
+    const { client } = makeFakeSupabase({
+      phone_numbers: { select: [{ data: PHONE_NUMBER_ROW, error: null }] },
+      telephony_connections: { select: [{ data: CONNECTION_ROW, error: null }] },
+      agent_configs: { select: [{ data: AGENT_CONFIG_ROW, error: null }] },
+      call_logs: {
+        select: [{ data: null, error: null }],
+        insert: [
+          {
+            data: null,
+            error: { code: "PC002", message: "CUSTOMER_NOT_ELIGIBLE: customer_closed" },
+          },
+        ],
+      },
+    });
+    const { result, requestBody } = await attempt(client);
+    assert.match(String(result), /not available for this workspace/);
+    assert.equal(requestBody, undefined);
   });
 });

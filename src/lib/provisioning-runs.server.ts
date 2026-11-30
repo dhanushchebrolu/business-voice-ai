@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/integrations/supabase/types";
@@ -320,6 +321,7 @@ export async function runProvisioning(
     runProvisioningPipeline(a, org, undefined, hooks.onStep, hooks),
   now: () => Date = () => new Date(),
 ): Promise<RunProvisioningResult> {
+  assertNotProtected(input.organizationId, "provisioning");
   const runId = input.onlyRunId ?? (await findOrCreateActiveRun(admin, input));
 
   const { data: current, error: readError } = await admin
@@ -346,6 +348,18 @@ export async function runProvisioning(
   if (current.status === "running" && !stale) {
     return { runId, claimed: false, status: "running", result: null };
   }
+  // Only a person's start or retry authorizes a job. The sweep continues those and no other:
+  // a job left by an older release carries no authorization and stays as it is.
+  const unattended = Boolean(input.onlyRunId);
+  const diagnostics = (current.diagnostics ?? {}) as Record<string, unknown>;
+  if (unattended && diagnostics["authorized"] !== true)
+    return {
+      runId,
+      claimed: false,
+      status: current.status as ProvisioningRunStatus,
+      result: null,
+    };
+
   // A scheduled automatic retry waits for its time (only an admin retry jumps the queue).
   if (
     current.status === "pending" &&
@@ -363,6 +377,9 @@ export async function runProvisioning(
       attempts: current.attempts + 1,
       // The customer's submission takes over an older job, so the sweep may continue it.
       ...(input.trigger === "customer_activate" ? { trigger: input.trigger } : {}),
+      ...(unattended
+        ? {}
+        : { diagnostics: { ...diagnostics, authorized: true } as unknown as Json }),
       started_at: now().toISOString(),
       next_attempt_at: null,
     })
@@ -373,9 +390,6 @@ export async function runProvisioning(
     .select("id");
   if (claimError) throw claimError;
   if (!claimed?.length) return { runId, claimed: false, status: "running", result: null };
-
-  // Every attempt the sweep makes, retries of a person's attempt included.
-  const unattended = Boolean(input.onlyRunId);
 
   const attempt = current.attempts + 1;
   const maxAttempts = current.max_attempts ?? MAX_AUTOMATIC_ATTEMPTS;
@@ -454,6 +468,7 @@ export async function runProvisioning(
         retryable: f.retryable,
         customer_message: f.customerMessage,
         diagnostics: {
+          authorized: true,
           attempt,
           maxAttempts,
           retryStreak: kind === "retry" ? streak : 0,
@@ -568,6 +583,8 @@ export async function runProvisioning(
 export interface SweepResult {
   due: number;
   stuck: number;
+  /** Jobs left alone because no person has started or retried them under this release. */
+  held: number;
   /** Waiting jobs whose prerequisites changed since their last attempt. */
   changed: number;
   processed: number;
@@ -577,8 +594,10 @@ export interface SweepResult {
 /**
  * The scheduled tick's provisioning sweep (job kind `sweep.provisioning_retry`,
  * every minute from the Worker cron). It never creates a job, and never reads or changes
- * the deployment of a number that has gone live. Resumes, through runProvisioning's own
- * claim and backoff checks:
+ * the deployment of a number that has gone live. It touches only jobs a person has started or
+ * retried (diagnostics.authorized, written by that claim), and a waiting one only when it has
+ * the change mark of its last attempt. Resumes, through runProvisioning's own claim and
+ * backoff checks:
  *   1. jobs whose automatic retry is due (pending + next_attempt_at <= now);
  *   2. jobs stuck "running" past the stale window (a crashed attempt);
  *   3. customer-started jobs in ANY waiting state whose prerequisites (WAITED_ON; business
@@ -601,11 +620,11 @@ export async function sweepProvisioningRetries(
   const run = options.run ?? ((a, i) => runProvisioning(a, i));
   // Every candidate is read (no fixed window that a job could stay outside of).
   // shortcut: a full scan each minute; with thousands of waiting jobs, mark changed jobs instead.
-  const [due, stuck, waiting] = await Promise.all([
+  const [allDue, allStuck, allWaiting] = await Promise.all([
     allRows((from, to) =>
       admin
         .from("provisioning_runs")
-        .select("id, organization_id, trigger")
+        .select("id, organization_id, trigger, diagnostics")
         .eq("status", "pending")
         .lte("next_attempt_at", now.toISOString())
         .order("next_attempt_at", { ascending: true })
@@ -615,7 +634,7 @@ export async function sweepProvisioningRetries(
     allRows((from, to) =>
       admin
         .from("provisioning_runs")
-        .select("id, organization_id, trigger")
+        .select("id, organization_id, trigger, diagnostics")
         .eq("status", "running")
         .lt("updated_at", new Date(now.getTime() - STALE_RUNNING_MS).toISOString())
         .order("id")
@@ -633,6 +652,22 @@ export async function sweepProvisioningRetries(
     ),
   ]);
 
+  const authorized = (r: { diagnostics: unknown }) =>
+    (r.diagnostics as { authorized?: unknown } | null)?.authorized === true;
+  const seenChange = (r: { diagnostics: unknown }) =>
+    (r.diagnostics as { seenChange?: unknown } | null)?.seenChange;
+  const due = allDue.filter(authorized);
+  const stuck = allStuck.filter(authorized);
+  // Without the mark of its last attempt nothing can be called "new", so it is not run.
+  const waiting = allWaiting.filter((w) => authorized(w) && typeof seenChange(w) === "string");
+  const held =
+    allDue.length +
+    allStuck.length +
+    allWaiting.length -
+    due.length -
+    stuck.length -
+    waiting.length;
+
   let changed: typeof waiting = [];
   if (waiting.length) {
     const onboarding = (w: (typeof waiting)[number]) => w.current_step === "waiting_for_onboarding";
@@ -643,7 +678,7 @@ export async function sweepProvisioningRetries(
     );
     changed = waiting.filter((w) => {
       const mark = marks.get(w.organization_id)!;
-      const seen = (w.diagnostics as { seenChange?: string } | null)?.seenChange ?? "";
+      const seen = seenChange(w) as string;
       // Only a change since the job's last attempt is news; otherwise it would wait again.
       return onboarding(w) ? mark !== seen : mark.split("#")[0] !== seen.split("#")[0];
     });
@@ -683,6 +718,7 @@ export async function sweepProvisioningRetries(
   return {
     due: due.length,
     stuck: stuck.length,
+    held,
     changed: changed.length,
     processed,
     errors,

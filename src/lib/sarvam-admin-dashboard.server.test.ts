@@ -1,4 +1,4 @@
-import { test, describe, beforeEach } from "node:test";
+import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
@@ -40,6 +40,7 @@ class MemoryDb {
     this.rpcs.push({ fn, args });
     if (fn === "admit_single_outbound_call")
       return { data: this.admit(args as Record<string, unknown>), error: null };
+    if (fn === "authorize_outbound_dial") return { data: { result: "authorized" }, error: null };
     return { data: null, error: null }; // finalization claim: no lease, nothing runs
   };
   /**
@@ -260,14 +261,40 @@ function number(overrides: Row): Row {
 }
 
 describe("number assignment", () => {
+  // Sarvam routes nothing here: the number's silence is the subject of provisioning-concurrency.
+  const KEYS = ["SARVAM_API_KEY", "SARVAM_ORG_ID", "SARVAM_WORKSPACE_ID"] as const;
+  let saved: (string | undefined)[];
+  let realFetch: typeof fetch;
+  beforeEach(() => {
+    saved = KEYS.map((k) => process.env[k]);
+    for (const k of KEYS) process.env[k] = "test_value";
+    realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ items: [] }), { status: 200 })) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    KEYS.forEach((k, i) => {
+      if (saved[i] === undefined) delete process.env[k];
+      else process.env[k] = saved[i];
+    });
+  });
+  /** Switched off, as a number must be before it moves. */
+  const off = { status: "provisioning", inbound_enabled: false, outbound_enabled: false };
+
   test("a pool number assigned to a customer is linked to that customer's own connection and agent, calling off", async () => {
     const n = number({
       organization_id: null,
       status: "available",
       connection_id: null,
       agent_config_id: null,
+      inbound_enabled: false,
     });
-    await assignNumberToOrganization(client(), { numberId: n["id"] as string, toOrgId: ORG_B });
+    await assignNumberToOrganization(client(), {
+      numberId: n["id"] as string,
+      toOrgId: ORG_B,
+      expectedOrgId: null,
+    });
     assert.equal(n["organization_id"], ORG_B);
     assert.equal(n["status"], "provisioning");
     assert.equal(n["outbound_enabled"], false);
@@ -277,11 +304,15 @@ describe("number assignment", () => {
   });
 
   test("tenant isolation: reassigning never keeps the previous customer's connection or agent", async () => {
-    const n = number({});
+    const n = number(off);
     db.tables["telephony_connections"] = db.tables["telephony_connections"]!.filter(
       (c) => c["organization_id"] !== ORG_B,
     );
-    await assignNumberToOrganization(client(), { numberId: n["id"] as string, toOrgId: ORG_B });
+    await assignNumberToOrganization(client(), {
+      numberId: n["id"] as string,
+      toOrgId: ORG_B,
+      expectedOrgId: ORG_A,
+    });
     assert.equal(n["connection_id"], null, "org B has no connection, so none — never conn_a");
     assert.equal(n["agent_config_id"], "agent_b");
   });
@@ -290,7 +321,11 @@ describe("number assignment", () => {
     number({ organization_id: ORG_A, status: "provisioning" });
     const dup = number({ organization_id: null, status: "available", connection_id: null });
     await assert.rejects(
-      assignNumberToOrganization(client(), { numberId: dup["id"] as string, toOrgId: ORG_B }),
+      assignNumberToOrganization(client(), {
+        numberId: dup["id"] as string,
+        toOrgId: ORG_B,
+        expectedOrgId: null,
+      }),
       { message: NUMBER_HELD_MESSAGE },
     );
     assert.equal(dup["organization_id"], null, "unchanged");
@@ -299,16 +334,28 @@ describe("number assignment", () => {
   test("released numbers, same-customer moves and unknown customers are refused", async () => {
     const released = number({ status: "released" });
     await assert.rejects(
-      assignNumberToOrganization(client(), { numberId: released["id"] as string, toOrgId: ORG_B }),
+      assignNumberToOrganization(client(), {
+        numberId: released["id"] as string,
+        toOrgId: ORG_B,
+        expectedOrgId: ORG_A,
+      }),
       /released number cannot be reassigned/,
     );
     const n = number({ e164: "+918000000002" });
     await assert.rejects(
-      assignNumberToOrganization(client(), { numberId: n["id"] as string, toOrgId: ORG_A }),
+      assignNumberToOrganization(client(), {
+        numberId: n["id"] as string,
+        toOrgId: ORG_A,
+        expectedOrgId: ORG_A,
+      }),
       /already assigned to this customer/,
     );
     await assert.rejects(
-      assignNumberToOrganization(client(), { numberId: n["id"] as string, toOrgId: "org_x" }),
+      assignNumberToOrganization(client(), {
+        numberId: n["id"] as string,
+        toOrgId: "org_x",
+        expectedOrgId: ORG_A,
+      }),
       /Destination client not found/,
     );
     assert.equal(n["organization_id"], ORG_A);

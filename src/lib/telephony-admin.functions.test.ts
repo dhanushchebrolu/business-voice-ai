@@ -132,7 +132,10 @@ describe("activatePhoneNumber — duplicate-activation cannot create an inconsis
   );
 
   test("the admin function delegates to the shared activation rules", () => {
-    assert.match(handlerSrc, /await activateAssignedNumber\(supabaseAdmin, data\.numberId\)/);
+    assert.match(
+      handlerSrc,
+      /await activateAssignedNumber\(supabaseAdmin, \{\s*numberId: data\.numberId,\s*expectedOrgId: data\.expectedOrgId,/,
+    );
     assert.doesNotMatch(handlerSrc, /\.update\(/, "no second way to activate");
   });
 
@@ -195,6 +198,34 @@ describe("reassignPhoneNumber — the whole point is tenant safety on handoff", 
   test("the reassignment is audited with both the prior and new organization_id, never silently applied", () => {
     assert.match(handlerSrc, /action:\s*"NUMBER_REASSIGNED"/);
     assert.match(handlerSrc, /oldValue:\s*\{\s*organization_id:\s*before\.organization_id/);
+  });
+});
+
+describe("suspend and release go through the guarded number actions", () => {
+  for (const [name, shared] of [
+    ["suspendPhoneNumber", "suspendAssignedNumber"],
+    ["releasePhoneNumber", "releaseAssignedNumber"],
+  ] as const) {
+    test(`${name} delegates to ${shared} and writes nothing itself`, () => {
+      const fnSrc = extractFn(name);
+      assert.match(fnSrc, new RegExp(`await ${shared}\\(supabaseAdmin, \\{`));
+      assert.match(fnSrc, /expectedOrgId: data\.expectedOrgId/);
+      assert.match(fnSrc, /requireExpectedOwner\(input\)/);
+      assert.doesNotMatch(fnSrc, /\.update\(|\.from\(/);
+    });
+  }
+
+  test("reassignment requires the owner the screen showed", () => {
+    const fnSrc = extractFn("reassignPhoneNumber");
+    assert.match(fnSrc, /requireExpectedOwner\(input\)/);
+    assert.match(fnSrc, /expectedOrgId: data\.expectedOrgId/);
+  });
+
+  test("the provider gets a number back only after ClickAI released it", () => {
+    const fnSrc = extractFn("releasePhoneNumber");
+    assert.ok(
+      fnSrc.indexOf("await releaseAssignedNumber(") < fnSrc.indexOf("releaseNumber(before"),
+    );
   });
 });
 

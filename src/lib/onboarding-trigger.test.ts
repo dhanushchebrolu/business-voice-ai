@@ -187,6 +187,7 @@ describe("an incomplete submission is refused", () => {
         organization_id: ORG,
         trigger: "setup_fee",
         status: "pending",
+        diagnostics: { authorized: true },
         attempts: 1,
         next_attempt_at: NOW.toISOString(),
         updated_at: NOW.toISOString(),

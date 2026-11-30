@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   acquireDeploymentLock,
@@ -13,6 +14,17 @@ import type { Database } from "@/integrations/supabase/types";
 import { getTelephonyAdapter, sarvamOutboundWebhookUrl } from "./telephony.server.ts";
 import { SarvamTelephonyAdapter } from "./telephony/sarvam-provider.server.ts";
 import { normalizeCustomerPhone } from "./phone-number.ts";
+import {
+  answerBlocker,
+  holdRevisions,
+  resumeGuarded,
+  ResumeRevoked,
+  revokeIfNotAllowed,
+  saveLineState,
+  type ResumedLine,
+} from "./sarvam-resume-guard.server.ts";
+import { alertRevision, holdRevision } from "./number-line-state.ts";
+import { holdOf } from "./number-line-state.ts";
 
 export interface CreateInboundDeploymentForNumbersResult {
   deploymentId: string;
@@ -133,6 +145,7 @@ async function createUnderLock(
 
   const organizationId = numbers[0]!.organization_id;
   if (!organizationId) throw new Error("These phone numbers have no organization assigned yet.");
+  assertNotProtected(organizationId, "creating or adopting a deployment");
 
   // Never a second deployment for a number Klyro already has one on file for.
   const recorded = new Set(numbers.map((n) => n.provider_deployment_id ?? null));
@@ -182,6 +195,13 @@ async function createUnderLock(
       "This agent has not been mapped to a Sarvam app yet — call setSarvamAppMapping first.",
     );
 
+  // A new deployment answers at once, and an adopted one may be resumed later.
+  const blocked = await answerBlocker(supabaseAdmin, {
+    organizationId,
+    phoneNumbers: numbers.map((n) => n.e164),
+  });
+  if (blocked) throw new Error(`No deployment was created or changed: ${blocked}.`);
+
   const adapter = getTelephonyAdapter("sarvam");
   if (!adapter) throw new Error("Sarvam is not connected. Configure SARVAM_API_KEY first.");
   if (!(adapter instanceof SarvamTelephonyAdapter))
@@ -198,6 +218,34 @@ async function createUnderLock(
     throw new Error(
       "The Sarvam result webhook is not configured (TELEPHONY_WEBHOOK_BASE_URL and SARVAM_WEBHOOK_SECRET); inbound call results would never reach ClickAI.",
     );
+
+  const phoneNumbers = numbers.map((n) => n.e164);
+  const made = (deploymentId: string, did: "created" | "adopted"): ResumedLine => ({
+    organizationId,
+    deploymentId,
+    phoneNumbers,
+    adapter,
+    did,
+  });
+  /** A new failure that also says why nothing may answer, keeping the first one's words. */
+  const alsoStopped = (first: unknown) => (stopped: Error) => {
+    throw new ResumeRevoked(`${(first as Error).message} ${stopped.message}`);
+  };
+  /**
+   * A created or adopted deployment may already be answering: it is recorded, then re-checked
+   * like a resumed one. One that cannot be recorded is stopped if it must not answer.
+   */
+  const recordAndCheck = async (line: ResumedLine) => {
+    try {
+      await recordDeployment(supabaseAdmin, organizationId, phoneNumberIds, line.deploymentId);
+    } catch (err) {
+      await revokeIfNotAllowed(supabaseAdmin, { ...line, numberIds: phoneNumberIds }).catch(
+        alsoStopped(err),
+      );
+      throw err;
+    }
+    await resumeGuarded(supabaseAdmin, lock, line, async () => {});
+  };
 
   // A deployment Sarvam already has for these numbers (for example one whose
   // create response was lost) is adopted, never duplicated; one serving a
@@ -219,21 +267,63 @@ async function createUnderLock(
         `Sarvam already routes ${numbers[0]!.e164} through ${existing.map((d) => `deployment ${d.deploymentId} (agent ${d.appId})`).join(" and ")}. Resolve that in Sarvam first; no duplicate was created.`,
       );
     await lock.confirm();
-    await recordDeployment(supabaseAdmin, organizationId, phoneNumberIds, match!.deploymentId);
+    await recordAndCheck(made(match!.deploymentId, "adopted"));
     return { deploymentId: match!.deploymentId, organizationId, outcome: "adopted" };
   }
 
-  await lock.confirm();
-  const created = await adapter.createInboundDeployment({
-    name,
-    appId: agentConfig.sarvam_app_id,
-    appVersion: agentConfig.sarvam_app_version,
-    connectionId: connection.provider_connection_id,
-    phoneNumbers: numbers.map((n) => n.e164),
-    webhookConfig: { url: webhook.url, metadata: { organization_id: organizationId } },
-  });
+  /**
+   * Sarvam may have created it although the request failed. If the numbers must not be
+   * answered, whatever of this agent's now routes them is paused; if Sarvam cannot be asked,
+   * that is said and marked. Otherwise it is left for a retry to adopt.
+   */
+  const stopLostCreation = async (err: unknown) => {
+    const found = await adapter.listDeployments(phoneNumbers[0]!).catch(() => null);
+    if (found) {
+      for (const d of found)
+        if (d.appId === agentConfig.sarvam_app_id && sameNumbers(d.phoneNumbers, [...wanted]))
+          await revokeIfNotAllowed(supabaseAdmin, {
+            ...made(d.deploymentId, "created"),
+            numberIds: phoneNumberIds,
+          }).catch(alsoStopped(err));
+      return;
+    }
+    const why = await answerBlocker(supabaseAdmin, { organizationId, phoneNumbers }).catch(
+      (failed: Error) => `it could not be re-checked (${failed.message})`,
+    );
+    if (!why) return;
+    const at = new Date().toISOString();
+    // Only this customer's rows: a number moved meanwhile is not touched.
+    const { data: mine } = await supabaseAdmin
+      .from("phone_numbers")
+      .select("id")
+      .eq("organization_id", organizationId)
+      .in("id", phoneNumberIds);
+    for (const { id } of mine ?? [])
+      await saveLineState(supabaseAdmin, id, {
+        hold: { source: "pause", at },
+        alert: { operation: "pause", why, deployments: [], at },
+      });
+    throw new ResumeRevoked(
+      `${(err as Error).message} ClickAI could not check whether Sarvam created a deployment all the same, and it must not answer: ${why}. Check the Sarvam console.`,
+    );
+  };
 
-  await recordDeployment(supabaseAdmin, organizationId, phoneNumberIds, created.deploymentId);
+  await lock.confirm();
+  let created: Awaited<ReturnType<typeof adapter.createInboundDeployment>>;
+  try {
+    created = await adapter.createInboundDeployment({
+      name,
+      appId: agentConfig.sarvam_app_id,
+      appVersion: agentConfig.sarvam_app_version,
+      connectionId: connection.provider_connection_id,
+      phoneNumbers,
+      webhookConfig: { url: webhook.url, metadata: { organization_id: organizationId } },
+    });
+  } catch (err) {
+    await stopLostCreation(err);
+    throw err;
+  }
+  await recordAndCheck(made(created.deploymentId, "created"));
 
   return { deploymentId: created.deploymentId, organizationId, outcome: "created" };
 }
@@ -251,15 +341,24 @@ const sameNumbers = (a: string[], b: string[]) => {
 
 /**
  * The admin "Pause" and "Resume" actions: only a deployment recorded on this customer's own
- * numbers (never a raw id), and never in the middle of another change to it.
+ * numbers (never a raw id), and never in the middle of another change to it. Resume is refused
+ * when the customer is closed or any number it answers is released, suspended or not theirs.
+ *
+ * Pause first puts those numbers on an admin hold, which stays even if Sarvam cannot be reached
+ * and which nothing but an explicit admin action removes; a pause Sarvam does not confirm is
+ * recorded on the numbers as possibly still answering. Resume removes the hold only once Sarvam
+ * says the deployment is active, and pauses it again if the attempt fails.
  */
 export async function setCustomerDeploymentStatus(
   supabaseAdmin: SupabaseClient<Database>,
   params: { organizationId: string; deploymentId: string; action: "pause" | "resume" },
 ) {
+  // Pausing only makes a protected customer quieter, so it stays allowed.
+  if (params.action === "resume")
+    assertNotProtected(params.organizationId, "resuming a deployment");
   const { data: numbers, error } = await supabaseAdmin
     .from("phone_numbers")
-    .select("id, organization_id, provider")
+    .select("id, organization_id, provider, status, metadata")
     .eq("organization_id", params.organizationId)
     .eq("provider_deployment_id", params.deploymentId);
   if (error) throw error;
@@ -271,14 +370,110 @@ export async function setCustomerDeploymentStatus(
   if (!adapter || !(adapter instanceof SarvamTelephonyAdapter))
     throw new Error("Sarvam is not connected. Configure SARVAM_API_KEY first.");
   const ids = own.map((n) => n.id);
-  return withDeploymentLock(supabaseAdmin, ids, async () => {
-    const after = await adapter.setDeploymentStatus(params.deploymentId, params.action);
-    // A person's pause, or their resume that Sarvam confirms, settles any recovery owed.
-    if (params.action === "pause" || after.status === "active") {
-      if (!(await saveRecoveryMarker(supabaseAdmin, ids, params.deploymentId, null)))
-        console.error("sarvam_deployment:recovery_clear_failed", params.deploymentId);
+  const { deploymentId } = params;
+  const save = async (change: Parameters<typeof saveLineState>[2]) => {
+    let saved = true;
+    for (const id of ids) saved = (await saveLineState(supabaseAdmin, id, change)) && saved;
+    return saved;
+  };
+  /** The line was asked to stop and Sarvam has not confirmed it. */
+  const notStopped = (why: string) =>
+    save({
+      alert: {
+        operation: "pause",
+        why,
+        deployments: [{ id: deploymentId, state: "unconfirmed" }],
+        at: new Date().toISOString(),
+      },
+    });
+
+  if (params.action === "pause") {
+    // Before the lock and before Sarvam: a job in flight must see the hold and stop.
+    if (!(await save({ hold: { source: "pause", at: new Date().toISOString() } })))
+      throw new Error("The admin pause could not be recorded, so nothing was changed. Try again.");
+    try {
+      return await withDeploymentLock(supabaseAdmin, ids, async () => {
+        await adapter.setDeploymentStatus(deploymentId, "pause");
+        const after = await adapter.getDeployment(deploymentId);
+        if (after.status !== "paused")
+          throw new Error(
+            `Sarvam reports the deployment ${after.status ?? "in an unknown state"}.`,
+          );
+        let warning: string | null = null;
+        const cleared = await saveRecoveryMarker(supabaseAdmin, ids, deploymentId, null).catch(
+          () => false,
+        );
+        if (!cleared || !(await save({ alert: null })))
+          warning =
+            "The deployment is paused, but ClickAI could not clear its recovery record or earlier warning. Run Pause again.";
+        return { ...after, warning };
+      });
+    } catch (err) {
+      const why = (err as Error).message;
+      const recorded = await notStopped(why);
+      throw new Error(
+        `The admin pause is recorded, but deployment ${deploymentId} is NOT confirmed paused and may still be answering: ${why}${recorded ? "" : " (The warning could not be saved on the number.)"} Run Pause again.`,
+      );
     }
-    return after;
+  }
+
+  return withDeploymentLock(supabaseAdmin, ids, async (lock) => {
+    const switchedOff = own.find(
+      (n) => n.status === "active" && holdOf(n.metadata)?.source === "inbound_off",
+    );
+    if (switchedOff)
+      throw new Error(
+        `Deployment ${deploymentId} was not resumed: inbound calling is switched off for its number. Switch inbound on instead.`,
+      );
+    const { phoneNumbers } = await adapter.getDeployment(deploymentId);
+    // Only the holds on record when this Resume was asked for may be lifted by it.
+    const line = {
+      organizationId: params.organizationId,
+      deploymentId,
+      phoneNumbers,
+      lifting: holdRevisions(own),
+      adapter,
+    };
+    const blocked = await answerBlocker(supabaseAdmin, line);
+    if (blocked) throw new Error(`Deployment ${deploymentId} was not resumed: ${blocked}.`);
+    const held = own.some((n) => holdOf(n.metadata));
+    await lock.confirm();
+    let after!: Awaited<ReturnType<typeof adapter.getDeployment>>;
+    try {
+      await resumeGuarded(supabaseAdmin, lock, line, async () => {
+        await adapter.setDeploymentStatus(deploymentId, "resume");
+        after = await adapter.getDeployment(deploymentId);
+      });
+    } catch (err) {
+      if (err instanceof ResumeRevoked || !held) throw err;
+      // The pause stands: a resume that may have half happened is undone.
+      await adapter.setDeploymentStatus(deploymentId, "pause").catch(() => undefined);
+      const now = await adapter.getDeployment(deploymentId).catch(() => null);
+      if (now?.status !== "paused") await notStopped((err as Error).message);
+      throw new Error(
+        `Deployment ${deploymentId} was not resumed and the admin pause stays${now?.status === "paused" ? "" : ", but Sarvam does not confirm it is paused: it may be answering"}: ${(err as Error).message}`,
+      );
+    }
+    if (after.status !== "active")
+      return {
+        ...after,
+        warning: `Sarvam does not confirm the deployment is active (it reports ${after.status ?? "an unknown state"}).${held ? " The admin pause stays." : ""} Run Resume again.`,
+      };
+    // Sarvam confirms it is answering: this explicit resume settles the hold and any warning.
+    let warning: string | null = null;
+    const cleared = await saveRecoveryMarker(supabaseAdmin, ids, deploymentId, null).catch(
+      () => false,
+    );
+    let settled = true;
+    for (const n of own)
+      settled =
+        (await saveLineState(supabaseAdmin, n.id, {
+          lift: { hold: holdRevision(n.metadata), alert: alertRevision(n.metadata) },
+        })) && settled;
+    if (!cleared || !settled)
+      warning =
+        "Sarvam applied the resume (the deployment is active), but ClickAI could not clear its recovery record or pause records. Run Resume again.";
+    return { ...after, warning };
   });
 }
 
@@ -336,6 +531,7 @@ export async function syncAgentDeployments(
     .eq("id", agentConfigId)
     .maybeSingle();
   if (!agent) throw new Error("Agent not found.");
+  assertNotProtected(agent.organization_id, "syncing deployments to a new version");
   const { data: linked } = await supabaseAdmin
     .from("phone_numbers")
     .select("id, e164, status, organization_id, provider, provider_deployment_id")
@@ -488,6 +684,21 @@ export async function syncAgentDeployments(
           state,
           recordedAt: new Date().toISOString(),
         });
+      // An edit that pauses also resumes: refused where a resume would be.
+      const blocked = wasActive
+        ? await answerBlocker(supabaseAdmin, {
+            organizationId: agent.organization_id,
+            deploymentId,
+            phoneNumbers: current.phoneNumbers,
+          })
+        : null;
+      if (blocked) {
+        refuse(
+          `Deployment ${deploymentId} was not paused or changed: ${blocked}.`,
+          current.appVersion,
+        );
+        continue;
+      }
       // On record before the pause: no record, no pause.
       if (wasActive && !(await owe("in_progress"))) {
         refuse(
@@ -498,6 +709,12 @@ export async function syncAgentDeployments(
       }
       let failure: Error | null = null;
       try {
+        const line = {
+          organizationId: agent.organization_id,
+          deploymentId,
+          phoneNumbers: current.phoneNumbers,
+          adapter,
+        };
         if (wasActive) await adapter.setDeploymentStatus(deploymentId, "pause");
         try {
           await lock.confirm();
@@ -513,10 +730,18 @@ export async function syncAgentDeployments(
               : {}),
           });
         } finally {
-          if (wasActive) await adapter.setDeploymentStatus(deploymentId, "resume");
+          if (wasActive)
+            await resumeGuarded(supabaseAdmin, lock, line, () =>
+              adapter.setDeploymentStatus(deploymentId, "resume"),
+            );
         }
       } catch (err) {
         failure = err as Error;
+      }
+      if (failure instanceof ResumeRevoked) {
+        // Paused for a reason: the recovery record stays until someone resumes it on purpose.
+        refuse(failure.message, current.appVersion);
+        continue;
       }
       if (wasActive) {
         // Whatever the calls said, only Sarvam's own answer settles the record.
@@ -529,8 +754,16 @@ export async function syncAgentDeployments(
           );
           continue;
         }
-        if (!(await saveRecoveryMarker(supabaseAdmin, ids, deploymentId, null)))
+        if (
+          !(await saveRecoveryMarker(supabaseAdmin, ids, deploymentId, null).catch(() => false))
+        ) {
           console.error("sarvam_deployment:recovery_clear_failed", deploymentId);
+          refuse(
+            `Deployment ${deploymentId} is active again, but ClickAI could not clear its recovery record: run "Resume deployment" to confirm and clear it.${failure ? ` (The edit failed: ${failure.message})` : ""}`,
+            current.appVersion,
+          );
+          continue;
+        }
       }
       if (failure) throw failure;
       if (live && !wasActive) {
@@ -554,7 +787,12 @@ export async function syncAgentDeployments(
         detail: (err as Error).message,
       });
     } finally {
-      if (lock && lock !== held) await lock.release();
+      if (lock && lock !== held)
+        await lock.release().catch((err: Error) => {
+          // A pause or closure arrived as the lock was let go: this replaces the result above.
+          items.pop();
+          refuse(err.message);
+        });
     }
   }
   return { items };

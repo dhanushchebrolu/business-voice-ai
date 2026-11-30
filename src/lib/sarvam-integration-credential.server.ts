@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import type { AgentRole } from "./agent-roles.ts";
@@ -26,6 +27,8 @@ export async function issueIntegrationCredential(
   expiresAt: string | null;
   integrationId: string;
 }> {
+  // Rotating the live agent's credential would cut its business data until Sarvam is updated.
+  assertNotProtected(input.organizationId, "issuing or rotating the agent credential");
   const { generateIntegrationToken } = await import("./sarvam-agent-api.server.ts");
   const { token, hash, prefix } = await generateIntegrationToken();
   const expiresAt = input.expiresInDays

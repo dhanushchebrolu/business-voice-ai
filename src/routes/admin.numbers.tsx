@@ -11,6 +11,7 @@ import {
   suspendPhoneNumber,
   releasePhoneNumber,
   setNumberDirection,
+  removeNumberHold,
   listTelephonyProviderDefs,
 } from "@/lib/telephony-admin.functions";
 import {
@@ -34,6 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { describeLineAlert, holdOf, lineAlertOf } from "@/lib/number-line-state";
 
 export const Route = createFileRoute("/admin/numbers")({
   component: AdminNumbers,
@@ -58,6 +60,7 @@ function AdminNumbers() {
   const suspend = useServerFn(suspendPhoneNumber);
   const release = useServerFn(releasePhoneNumber);
   const setDirection = useServerFn(setNumberDirection);
+  const removeHold = useServerFn(removeNumberHold);
   const queryClient = useQueryClient();
 
   const { data, isLoading, error, refetch } = useQuery({
@@ -130,25 +133,46 @@ function AdminNumbers() {
                     </td>
                     <td className="py-2.5 pr-4 text-xs">{n.provider}</td>
                     <td className="py-2.5 pr-4">
-                      <StatusPill tone={STATUS_TONE[n.status] ?? "idle"}>{n.status}</StatusPill>
+                      <StatusPill
+                        tone={lineAlertOf(n.metadata) ? "error" : (STATUS_TONE[n.status] ?? "idle")}
+                      >
+                        {lineAlertOf(n.metadata) ? `${n.status} · line unconfirmed` : n.status}
+                      </StatusPill>
+                      {lineAlertOf(n.metadata) ? (
+                        <p className="mt-1 max-w-56 text-[11px] text-destructive">
+                          {describeLineAlert(lineAlertOf(n.metadata)!)}
+                        </p>
+                      ) : null}
+                      {holdOf(n.metadata) ? (
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          Admin pause
+                          {holdOf(n.metadata)!.source === "inbound_off" ? " (inbound off)" : ""}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="py-2.5 pr-4">
                       <Switch
                         checked={n.inbound_enabled}
-                        disabled={n.status !== "active"}
+                        // Switching off stays possible: a number must be off to be reassigned.
+                        disabled={
+                          !n.organization_id || (n.status !== "active" && !n.inbound_enabled)
+                        }
                         onCheckedChange={async (checked) => {
                           try {
-                            await setDirection({
+                            const { warning } = await setDirection({
                               data: {
                                 numberId: n.id,
                                 direction: "inbound",
                                 enabled: checked,
+                                expectedOrgId: n.organization_id,
                                 reason: "Toggled from admin numbers screen",
                               },
                             });
+                            if (warning) toast.warning(warning, { duration: 30_000 });
                             invalidate();
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : "Failed to update");
+                            invalidate();
                           }
                         }}
                       />
@@ -156,7 +180,7 @@ function AdminNumbers() {
                     <td className="py-2.5 pr-4">
                       <Switch
                         checked={n.outbound_enabled}
-                        disabled={n.status !== "active"}
+                        disabled={!n.organization_id || n.status !== "active"}
                         onCheckedChange={async (checked) => {
                           try {
                             await setDirection({
@@ -164,19 +188,52 @@ function AdminNumbers() {
                                 numberId: n.id,
                                 direction: "outbound",
                                 enabled: checked,
+                                expectedOrgId: n.organization_id,
                                 reason: "Toggled from admin numbers screen",
                               },
                             });
                             invalidate();
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : "Failed to update");
+                            invalidate();
                           }
                         }}
                       />
                     </td>
                     <td className="py-2.5 pr-4">
                       <div className="flex gap-1.5">
-                        {n.status === "provisioning" ? (
+                        {holdOf(n.metadata) ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  "Remove the admin pause? This starts nothing now, but the number may then be resumed or activated.",
+                                )
+                              )
+                                return;
+                              try {
+                                await removeHold({
+                                  data: {
+                                    numberId: n.id,
+                                    expectedOrgId: n.organization_id,
+                                    reason: "Hold removed from admin numbers screen",
+                                  },
+                                });
+                              } catch (err) {
+                                toast.error(
+                                  err instanceof Error ? err.message : "Failed to remove the hold",
+                                );
+                              }
+                              invalidate();
+                            }}
+                          >
+                            Remove hold
+                          </Button>
+                        ) : null}
+                        {n.organization_id &&
+                        (n.status === "provisioning" || n.status === "suspended") ? (
                           <Button
                             size="sm"
                             variant="outline"
@@ -185,6 +242,7 @@ function AdminNumbers() {
                                 await activate({
                                   data: {
                                     numberId: n.id,
+                                    expectedOrgId: n.organization_id,
                                     reason: "Activated from admin numbers screen",
                                   },
                                 });
@@ -243,15 +301,19 @@ function AdminNumbers() {
         title={target?.action === "suspend" ? "Suspend number" : "Release number"}
         description={
           target?.action === "suspend"
-            ? "The number stays assigned but stops accepting inbound and outbound traffic."
-            : "The number is permanently released from this customer. It cannot be reactivated afterwards — provision a new one if needed."
+            ? "ClickAI pauses the Sarvam deployment answering this number, confirms it, then suspends the number. It stays assigned."
+            : "ClickAI pauses the Sarvam deployment answering this number, confirms it, then permanently releases the number. It cannot be reactivated afterwards."
         }
         confirmLabel={target?.action === "suspend" ? "Suspend" : "Release"}
         onConfirm={async (reason) => {
           if (!target) return;
-          if (target.action === "suspend")
-            await suspend({ data: { numberId: target.row.id, reason } });
-          else await release({ data: { numberId: target.row.id, reason } });
+          const data = {
+            numberId: target.row.id,
+            expectedOrgId: target.row.organization_id,
+            reason,
+          };
+          if (target.action === "suspend") await suspend({ data });
+          else await release({ data });
           invalidate();
         }}
       />

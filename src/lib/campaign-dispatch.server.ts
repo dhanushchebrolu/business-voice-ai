@@ -3,6 +3,8 @@ import {
   isOutboundDestinationAllowlisted,
   outboundCallingDisabled,
   outboundEmergencyStopActive,
+  customerClosedForCalls,
+  authorizeOutboundDial,
   withinCallingHours,
 } from "./outbound-eligibility.server.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -472,6 +474,17 @@ async function dispatchOneCampaign(
     // contact record holding the same number in this workspace can be dialled.
     // A failed read is not an opt-out: nothing is dialled, the claim is given
     // back exactly as it was, and the contact stays due for a later run.
+    const markOptedOut = () =>
+      supabaseAdmin
+        .from("campaign_contacts")
+        .update({
+          status: "opted_out",
+          next_attempt_at: null,
+          attempts: cc.attempts,
+          current_call_id: null,
+        })
+        .eq("id", cc.id)
+        .eq("current_call_id", callId);
     let suppressed: boolean;
     try {
       const [byContact, byNumber] = await Promise.all([
@@ -496,16 +509,7 @@ async function dispatchOneCampaign(
       continue;
     }
     if (suppressed) {
-      await supabaseAdmin
-        .from("campaign_contacts")
-        .update({
-          status: "opted_out",
-          next_attempt_at: null,
-          attempts: cc.attempts,
-          current_call_id: null,
-        })
-        .eq("id", cc.id)
-        .eq("current_call_id", callId);
+      await markOptedOut();
       skipped++;
       continue;
     }
@@ -536,6 +540,13 @@ async function dispatchOneCampaign(
         console.error("campaign_dispatch:admission_failed", campaign.id, cc.id, err.message);
         return { result: "refused", reason: "admission_error" };
       });
+    // The database's own do-not-call check (it also reads locally formatted lead numbers):
+    // that contact is finished, the others are still due.
+    if (admission.result !== "admitted" && admission.reason === "opted_out") {
+      await markOptedOut();
+      skipped++;
+      continue;
+    }
     if (admission.result !== "admitted") {
       await releaseCampaignClaim(supabaseAdmin, {
         campaignId: campaign.id,
@@ -605,6 +616,14 @@ async function dispatchOneCampaign(
       ...outboundVars,
     };
 
+    // The customer's status, read again before dialling: no further contact of a closed customer is dialled.
+    if (await customerClosedForCalls(supabaseAdmin, campaign.organization_id)) {
+      console.warn("campaign_dispatch:customer_closed_before_dial", campaign.id, call.id);
+      await stopBeforeDial("customer_closed: stopped before dialling");
+      skipped++;
+      break;
+    }
+
     // The database emergency stop, read once more immediately before the
     // provider request (a stop set after admission lands here).
     if (await outboundEmergencyStopActive(supabaseAdmin)) {
@@ -612,6 +631,14 @@ async function dispatchOneCampaign(
       await stopBeforeDial("emergency_stop: stopped before dialling");
       skipped++;
       emergencyStop = true;
+      break;
+    }
+
+    // Last: the database authorizes this one dial, or nothing is sent.
+    if (!(await authorizeOutboundDial(supabaseAdmin, call.id))) {
+      console.warn("campaign_dispatch:dial_not_authorized", campaign.id, call.id);
+      await stopBeforeDial("not_authorized: stopped before dialling");
+      skipped++;
       break;
     }
 
@@ -818,6 +845,8 @@ export async function admitCampaignCall(
     // ...or the customer's own cap is (nothing was reserved either way).
     if (/ORG_CONCURRENCY_LIMIT/.test(error.message))
       return { result: "refused", reason: "org_concurrency_limit" };
+    const ineligible = /CUSTOMER_NOT_ELIGIBLE: (opted_out|admin_paused)/.exec(error.message);
+    if (ineligible) return { result: "refused", reason: ineligible[1]! };
     throw new Error(error.message);
   }
   const answer = (data ?? {}) as Record<string, unknown>;

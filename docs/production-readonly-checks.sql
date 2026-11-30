@@ -2,7 +2,8 @@
 -- the first migration and again after the deployment, and compare.
 -- Run it in the Supabase dashboard SQL editor of project eorazvlmqwunmhwviocn (runbook, step 4).
 -- Not with `supabase db query --linked`: that first creates a temporary login role with write rights.
--- Works on the schema as it is before and after 20261204090000-20261206090000. No names, e-mail
+-- Works on the schema as it is before and after the four release migrations
+-- (20261204090000, 20261205090000, 20261205100000, 20261206090000). No names, e-mail
 -- addresses, full phone numbers or token values are selected.
 begin transaction read only;
 SELECT json_build_object(
@@ -10,10 +11,32 @@ SELECT json_build_object(
     'system_identifier', (SELECT system_identifier::text FROM pg_control_system()),
     'expected_system_identifier', (SELECT system_identifier::text FROM pg_control_system()) = '7678069749886157684',
     'database', current_database(),
+    'server_version', current_setting('server_version'),
     'latest_migration', (SELECT max(version) FROM supabase_migrations.schema_migrations),
     'recent_versions', (SELECT json_agg(version ORDER BY version) FROM supabase_migrations.schema_migrations
                          WHERE version >= '20261123090000'),
     'transaction_read_only', current_setting('transaction_read_only')),
+
+  -- 20261205100000: expect false and 0 before it, true and 10 after it.
+  'outbound_guard', json_build_object(
+    'dial_column', EXISTS (SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'call_logs' AND column_name = 'dial_authorized_at'),
+    'triggers', (SELECT count(*) FROM pg_trigger
+       WHERE tgname IN ('trg_call_logs_outbound_eligibility', 'trg_phone_numbers_closed_customer',
+         'trg_phone_numbers_admin_pause', 'trg_phone_numbers_admin_pause_change',
+         'trg_contacts_outbound_serialize', 'trg_leads_outbound_serialize',
+         'trg_leads_do_not_contact_guard', 'trg_leads_do_not_contact_truncate_guard',
+         'trg_sarvam_agent_events_opt_out', 'trg_call_logs_opt_out'))),
+
+  -- Closed before this release: their lines were never paused by ClickAI and may still answer.
+  'closed_customer_numbers', (SELECT coalesce(json_agg(x), '[]') FROM (
+      SELECT o.id AS organization_id, o.lifecycle_status::text AS lifecycle,
+             '....' || right(n.e164, 4) AS number_ending, n.status, n.inbound_enabled,
+             n.outbound_enabled, n.provider_deployment_id
+        FROM public.phone_numbers n JOIN public.organizations o ON o.id = n.organization_id
+       WHERE o.lifecycle_status::text IN ('suspended', 'cancelled', 'archived')
+         AND n.status <> 'released'
+       ORDER BY o.id, n.created_at) x),
 
   'switches', (SELECT json_object_agg(key, value) FROM public.platform_settings
                 WHERE key IN ('billing.payment_required', 'outbound.calling_paused')),

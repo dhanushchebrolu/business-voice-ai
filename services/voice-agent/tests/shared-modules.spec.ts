@@ -45,7 +45,8 @@ test("every shared module the agent imports is copied into the image", () => {
   const copied = new Set(
     [...dockerfile.matchAll(/src\/lib\/([\w.-]+\.ts)/g)].map((m) => `src/lib/${m[1]}`),
   );
-  const needed = [...sharedModules()].map((p) => relative(repo, p));
+  // Forward slashes, as in the Dockerfile, also on Windows.
+  const needed = [...sharedModules()].map((p) => relative(repo, p).replaceAll("\\", "/"));
   assert.ok(needed.length >= 6, needed.join(", "));
   for (const n of needed)
     assert.ok(copied.has(n), `${n} is imported but not copied by the Dockerfile`);

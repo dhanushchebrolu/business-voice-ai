@@ -297,7 +297,12 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
     };
     return api;
   }
-  return { tables, faults, client: { from: q } };
+  // authorize_outbound_dial: refuses when a test says so; its SQL is tested on PostgreSQL.
+  const rpc = async () => ({
+    data: { result: tables["dial_refusal"]?.length ? "refused" : "authorized" },
+    error: null,
+  });
+  return { tables, faults, client: { from: q, rpc } };
 }
 
 /**
@@ -1387,6 +1392,20 @@ describe("AI (LiveKit) outbound obeys the database emergency stop (GATE C4 H3)",
     assert.match(String((r as { message?: string }).message), /emergency stop/);
     assert.equal(o.calls().length, 0);
     assert.equal(o.dispatched.length, 0);
+  });
+
+  test("the database refuses the dial (customer closed): the claim is refused and nothing is dialled", async () => {
+    const o = outboundDeps();
+    const id = await placeOutbound(o);
+    o.db.tables["dial_refusal"] = [{}];
+    const claim = await claimOutboundCall(o.deps.session, {
+      callId: id,
+      roomName: outboundRoomName(id),
+      jobId: "AJ_1",
+    });
+    assert.deepEqual(claim, { ok: false, reason: "not_entitled" });
+    const row = o.db.tables["call_logs"]!.find((r) => r["id"] === id)!;
+    assert.deepEqual([row["status"], row["failure_reason"]], ["failed", "not_authorized_at_dial"]);
   });
 
   test("set after dispatch, before the agent dials: the claim is refused and the row closed as never dialled", async () => {

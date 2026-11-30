@@ -1,5 +1,9 @@
 # Production rollback runbook: customer-specific Sarvam provisioning (commit 43b0aab)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Covers the Worker and the five migrations added by Phases 1–5:
 
 | Order to apply | Migration (history version) | Rollback document |

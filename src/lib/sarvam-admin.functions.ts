@@ -1,3 +1,4 @@
+import { assertNotProtected } from "@/lib/protected-customers";
 import { createServerFn } from "@tanstack/react-start";
 import { normalizeCustomerPhone } from "@/lib/phone-number";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -275,6 +276,7 @@ export const setSarvamApplicationMapping = createServerFn({ method: "POST" })
         .maybeSingle(),
     ]);
     if (!before) throw new Error("Agent not found");
+    assertNotProtected(before.organization_id, "mapping a Sarvam application");
     if (!app) throw new Error("Sarvam application not found");
     if (app.is_shared && !sharedSarvamApplicationsEnabled())
       throw new Error(
@@ -409,6 +411,7 @@ export const registerTelephonyConnection = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
+    assertNotProtected(data.orgId, "registering a telephony connection");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: org } = await supabaseAdmin
@@ -590,10 +593,10 @@ export const setSarvamDeploymentStatus = createServerFn({ method: "POST" })
       entityType: "sarvam_deployment",
       entityId: data.deploymentId,
       organizationId: data.orgId,
-      newValue: { status: after.status },
+      newValue: { status: after.status, warning: after.warning },
       reason: data.reason,
     });
-    return { status: after.status };
+    return { status: after.status, warning: after.warning };
   });
 
 /** Brings this customer's deployments in line with its agent's mapping (version, webhook). */
@@ -708,6 +711,7 @@ export const updateSarvamInboundDeployment = createServerFn({ method: "POST" })
       throw new Error("These phone numbers do not all share the same existing Sarvam deployment.");
 
     const organizationId = numbers[0]!.organization_id;
+    assertNotProtected(organizationId, "changing a deployment");
     const deploymentId = numbers[0]!.provider_deployment_id!;
 
     const adapter = getTelephonyAdapter("sarvam");
@@ -805,12 +809,17 @@ export const updateSarvamCampaign = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { checkSarvamCampaignStatusChange } = await import("@/lib/sarvam-outbound-mode.server");
-    // Every attempt is audited, refusals and errors too (never provider error text).
+    const { changeSarvamCampaign } = await import("@/lib/sarvam-outbound-mode.server");
+    // Every attempt is audited, refusals and errors too (never provider error text). A campaign
+    // that may still be dialling has its own action, so that it can be found and followed up.
     const audit = (organizationId: string | null, outcome: string) =>
       writeAudit(admin, {
         action:
-          outcome === "updated" ? "SARVAM_CAMPAIGN_UPDATED" : "SARVAM_CAMPAIGN_UPDATE_REFUSED",
+          outcome === "updated"
+            ? "SARVAM_CAMPAIGN_UPDATED"
+            : outcome === "stop_unconfirmed"
+              ? "SARVAM_CAMPAIGN_STOP_UNCONFIRMED"
+              : "SARVAM_CAMPAIGN_UPDATE_REFUSED",
         entityType: "sarvam_campaign",
         entityId: data.campaignId,
         organizationId,
@@ -818,36 +827,27 @@ export const updateSarvamCampaign = createServerFn({ method: "POST" })
         reason: data.reason,
       });
 
-    // Starting or resuming dialling needs the mapped customer's agent version
-    // to be outbound-ready; unknown campaigns fail closed. Stopping always passes.
-    const check = await checkSarvamCampaignStatusChange(supabaseAdmin, {
-      providerCampaignId: data.campaignId.trim(),
-      status: data.status,
-    });
-    if (!check.ok) {
-      await audit(check.organizationId, "refused_not_outbound_ready");
-      throw new Error(check.reason);
-    }
-
     const adapter = getTelephonyAdapter("sarvam");
     if (!adapter || !(adapter instanceof SarvamTelephonyAdapter)) {
-      await audit(check.organizationId, "refused_sarvam_not_connected");
+      await audit(null, "refused_sarvam_not_connected");
       throw new Error("Sarvam is not connected. Configure SARVAM_API_KEY first.");
     }
 
-    let updated;
-    try {
-      updated = await adapter.updateCampaign(data.campaignId, {
-        name: data.name?.trim() || undefined,
-        status: data.status?.trim() || undefined,
-      });
-    } catch (err) {
-      await audit(check.organizationId, "error");
+    // Starting and resuming are refused (Sarvam-paced campaigns are disabled); a stop must be
+    // confirmed by Sarvam.
+    const result = await changeSarvamCampaign(supabaseAdmin, adapter, {
+      providerCampaignId: data.campaignId,
+      name: data.name,
+      status: data.status,
+    }).catch(async (err: Error) => {
+      await audit(null, "error");
       throw err;
-    }
-    await audit(check.organizationId, "updated");
+    });
+    await audit(result.organizationId, result.outcome);
+    if (result.outcome !== "updated")
+      throw new Error(result.message ?? "The Sarvam campaign was not changed.");
 
-    return { ok: true as const, campaignId: updated.campaignId };
+    return { ok: true as const, campaignId: data.campaignId.trim() };
   });
 
 /* ------------------------------------------------------------------ */

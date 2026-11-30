@@ -1,8 +1,9 @@
 -- Rollback of 20261205090000_business_setup_save.sql.
--- NOT run automatically, and NOT needed to roll the Worker back: the older wizard never calls
--- these functions, so leaving them is harmless. Run only after the Worker no longer serves the
--- newer wizard (which cannot save without them) and after the 20261206090000 guard is rolled
--- back. Drops only functions; every row saved through them stays. Re-runnable.
+-- NOT run automatically. Permitted only while the build that was live before the release still
+-- serves all traffic (an abandoned release). PROHIBITED once the release Worker is deployed
+-- (docs/production-deployment-runbook.md, step 15). The older
+-- wizard never calls these functions, so leaving them is harmless; the newer one cannot save
+-- without them. Drops only functions; every row saved through them stays. Re-runnable.
 
 DO $$
 BEGIN

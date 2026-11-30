@@ -580,6 +580,7 @@ export type Database = {
       };
       call_logs: {
         Row: {
+          dial_authorized_at: string | null;
           agent_version: number | null;
           answered_at: string | null;
           business_id: string | null;
@@ -633,6 +634,7 @@ export type Database = {
           resolved_by: string | null;
         };
         Insert: {
+          dial_authorized_at?: string | null;
           agent_version?: number | null;
           answered_at?: string | null;
           business_id?: string | null;
@@ -685,6 +687,7 @@ export type Database = {
           resolved_by?: string | null;
         };
         Update: {
+          dial_authorized_at?: string | null;
           agent_version?: number | null;
           answered_at?: string | null;
           business_id?: string | null;

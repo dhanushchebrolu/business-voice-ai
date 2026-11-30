@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import {
@@ -13,6 +14,7 @@ import {
   saveRecoveryMarker,
   type RecoveryMarker,
 } from "./sarvam-webhook-rotation.server.ts";
+import { answerBlocker, resumeGuarded, ResumeRevoked } from "./sarvam-resume-guard.server.ts";
 
 /**
  * Re-verification for a customer whose Sarvam number is ALREADY LIVE
@@ -54,8 +56,8 @@ export interface LiveRemapDeps {
   getDeployment: (deploymentId: string) => Promise<DeploymentView>;
   /** Same agent, other committed version; keeps paused/active (setDeploymentAppVersion). */
   setDeploymentAppVersion: (deploymentId: string, appVersion: number) => Promise<void>;
-  /** Resumes a deployment the move left paused. */
-  setDeploymentStatus: (deploymentId: string, action: "resume") => Promise<unknown>;
+  /** Resumes a deployment the move left paused; pauses it again if it must not answer. */
+  setDeploymentStatus: (deploymentId: string, action: "pause" | "resume") => Promise<unknown>;
   masterAgentAppId: string | null;
   now: () => Date;
 }
@@ -160,9 +162,23 @@ export async function remapLiveAgent(
   input: LiveRemapInput,
   deps: LiveRemapDeps,
 ): Promise<LiveRemapResult> {
-  return withDeploymentLock(admin, [input.number.id], (lock) =>
-    remapUnderLock(admin, input, deps, lock),
-  );
+  assertNotProtected(input.organizationId, "moving the live agent to another version");
+  try {
+    return await withDeploymentLock(admin, [input.number.id], async (lock) => {
+      let unsettled = false;
+      const result = await remapUnderLock(admin, input, deps, lock, () => (unsettled = true));
+      return unsettled
+        ? {
+            ...result,
+            detail: `${result.detail} ClickAI could not clear its recovery record: run "Resume deployment" to confirm and clear it.`,
+          }
+        : result;
+    });
+  } catch (err) {
+    if (!(err instanceof ResumeRevoked)) throw err;
+    // Paused because of a pause or closure: nothing more is moved or called verified.
+    return { outcome: "recovery_required", detail: err.message, checks: [] };
+  }
 }
 
 async function remapUnderLock(
@@ -170,6 +186,7 @@ async function remapUnderLock(
   input: LiveRemapInput,
   deps: LiveRemapDeps,
   lock: DeploymentLock,
+  onUnsettled: () => void,
 ): Promise<LiveRemapResult> {
   const { number } = input;
   const appId = input.appId.trim();
@@ -267,8 +284,40 @@ async function remapUnderLock(
       recordedAt: deps.now().toISOString(),
     });
   const settle = async () => {
-    if (!(await saveRecoveryMarker(admin, [number.id], number.deploymentId, null)))
+    const cleared = await saveRecoveryMarker(admin, [number.id], number.deploymentId, null).catch(
+      () => false,
+    );
+    if (!cleared) {
       console.error("sarvam_deployment:recovery_clear_failed", number.deploymentId);
+      onUnsettled();
+    }
+  };
+  /** Why this deployment may not be (re)started now, or null. */
+  const blockedFor = (d: DeploymentView) =>
+    answerBlocker(admin, {
+      organizationId: input.organizationId,
+      deploymentId: number.deploymentId,
+      phoneNumbers: d.phoneNumbers,
+    });
+  /** Runs something that resumes the deployment, re-checking that it may answer. */
+  const guarded = (phoneNumbers: string[], work: () => Promise<unknown>) =>
+    resumeGuarded(
+      admin,
+      lock,
+      {
+        organizationId: input.organizationId,
+        deploymentId: number.deploymentId,
+        phoneNumbers,
+        adapter: deps,
+      },
+      work,
+    );
+  /** A version edit resumes the deployment itself when it found it active. */
+  const setVersion = async (version: number) => {
+    const found = await read();
+    const edit = () => deps.setDeploymentAppVersion(number.deploymentId, version);
+    if (found && found.status !== "active") return edit();
+    await guarded(found?.phoneNumbers ?? [number.e164], edit);
   };
   /** Resumes what ClickAI itself paused, unless a person has switched the number off since. */
   const resume = async () => {
@@ -280,10 +329,15 @@ async function remapUnderLock(
     if (error) throw error;
     if (data?.status !== "active" || !data.inbound_enabled) return;
     if (data.organization_id !== input.organizationId) return;
+    const current = await read();
+    if (!current || (await blockedFor(current))) return;
     try {
       await lock.confirm();
-      await deps.setDeploymentStatus(number.deploymentId, "resume");
-    } catch {
+      await guarded(current.phoneNumbers, () =>
+        deps.setDeploymentStatus(number.deploymentId, "resume"),
+      );
+    } catch (err) {
+      if (err instanceof ResumeRevoked) throw err;
       // The read after it decides.
     }
   };
@@ -291,8 +345,9 @@ async function remapUnderLock(
   const moveBack = async () => {
     try {
       await lock.confirm();
-      await deps.setDeploymentAppVersion(number.deploymentId, oldVersion);
-    } catch {
+      await setVersion(oldVersion);
+    } catch (err) {
+      if (err instanceof ResumeRevoked) throw err;
       // Confirmed (or not) by the read after it.
     }
   };
@@ -392,6 +447,15 @@ async function remapUnderLock(
     };
   }
 
+  // The move pauses and resumes: refused where a resume would be.
+  const blocked = await blockedFor(before);
+  if (blocked)
+    return {
+      outcome: "rolled_back",
+      detail: `Nothing was paused or changed: ${blocked}.`,
+      checks: beforeChecks,
+    };
+
   // 2 + 3. Move Sarvam to the new version, read back and verify. The recovery owed is on
   // record before anything is paused.
   if (!(await owe("in_progress")))
@@ -403,8 +467,9 @@ async function remapUnderLock(
   let changeError: string | null = null;
   try {
     await lock.confirm();
-    await deps.setDeploymentAppVersion(number.deploymentId, newVersion);
+    await setVersion(newVersion);
   } catch (err) {
+    if (err instanceof ResumeRevoked) throw err;
     changeError = (err as Error).message;
   }
   const after = await read();

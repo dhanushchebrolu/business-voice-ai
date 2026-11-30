@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { assertNotProtected } from "@/lib/protected-customers";
 import { z } from "zod";
 import { buildAgentInstructions, validateAgentConfig } from "./agent-instructions";
 import { loadSnapshot, requireBusinessAccess } from "./agent-service.server";
@@ -251,6 +252,8 @@ export const publishAgentVersion = createServerFn({ method: "POST" })
     // caller's RLS-scoped client, never from a client-supplied org id, so
     // a customer cannot name another tenant's organization to bypass this.
     await assertFeatureUnlocked(organizationId, "voice");
+    // A publish changes what the live agent uses and updates its Sarvam deployment.
+    assertNotProtected(organizationId, "publishing an agent version");
 
     const snapshot = await loadSnapshot(context.supabase, data.businessId);
     const issues = validateAgentConfig(snapshot);
@@ -378,6 +381,7 @@ export const rollbackAgentVersion = createServerFn({ method: "POST" })
     // (agent_versions.status + agent_configs.active_version) — same gate,
     // same reasoning as publishAgentVersion above.
     await assertFeatureUnlocked(organizationId, "voice");
+    assertNotProtected(organizationId, "rolling back the agent version");
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const email = context.claims?.["email"] as string | undefined;

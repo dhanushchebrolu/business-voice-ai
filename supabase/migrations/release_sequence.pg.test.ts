@@ -27,8 +27,8 @@ import {
 const migrationsDir = dirname(fileURLToPath(import.meta.url));
 const root = join(migrationsDir, "..", "..");
 const APPLIED = "20261203090000";
-const PENDING = ["20261204090000", "20261205090000", "20261206090000"] as const;
-const [SCOPE, SAVE, GUARD] = PENDING;
+const PENDING = ["20261204090000", "20261205090000", "20261205100000", "20261206090000"] as const;
+const [SCOPE, SAVE, CALLS, GUARD] = PENDING;
 const FILES = readdirSync(migrationsDir)
   .filter((f) => /^\d{14}_.*\.sql$/.test(f))
   .sort();
@@ -149,6 +149,7 @@ const schema = () =>
       WHERE table_name = 'operator_bridge_tokens' AND column_name IN ('agent_role','organization_id','run_id')),
     to_regprocedure('public.save_business_setup(uuid, jsonb, jsonb)')::text,
     to_regprocedure('public.one_setup_per_customer()')::text,
+    to_regprocedure('public.authorize_outbound_dial(uuid)')::text,
     (SELECT count(*) FROM pg_trigger WHERE tgname LIKE '%one_per_customer'));`);
 
 /* ---------------- how the application drives the database ---------------- */
@@ -354,6 +355,8 @@ describe("release rehearsal", () => {
     assert.equal(after.contacts_waiting_in_running_campaigns, 0);
     assert.equal(after.outbound_calls_unfinished, 0);
     assert.deepEqual(after.outbound_enabled_numbers, []);
+    assert.deepEqual(after.outbound_guard, { dial_column: false, triggers: 0 });
+    assert.deepEqual(after.closed_customer_numbers, []);
   });
 
   test("every apply script refuses: no approval, wrong phrase, wrong database, wrong order, not one transaction", (t) => {
@@ -369,6 +372,7 @@ describe("release rehearsal", () => {
       /WRONG_DATABASE/,
     );
     refused(approved("execute", SAVE), /UNEXPECTED_HISTORY/);
+    refused(approved("execute", CALLS), /UNEXPECTED_HISTORY/);
     refused(approved("execute", GUARD), /UNEXPECTED_HISTORY/);
     // Statement by statement, as a careless client would send it.
     refused(approved("execute", SCOPE), /NOT_ONE_TRANSACTION/, false);
@@ -414,6 +418,51 @@ describe("release rehearsal", () => {
     assert.equal(fingerprint(), baseline);
   });
 
+  test("step 3, closed customer guards: the live build keeps working; closed customers are refused", (t) => {
+    if (!ready(t)) return;
+    // New triggers briefly block writes to these tables; the ticket table is new.
+    assert.equal(
+      locks(migration(CALLS)),
+      [
+        "call_logs:AccessExclusiveLock",
+        "call_logs:ShareRowExclusiveLock",
+        "contacts:ShareRowExclusiveLock",
+        "lead_opt_out_reversal_tickets:AccessExclusiveLock",
+        "lead_opt_out_reversal_tickets:ShareLock",
+        "leads:ShareRowExclusiveLock",
+        "phone_numbers:ShareRowExclusiveLock",
+        "sarvam_agent_events:ShareRowExclusiveLock",
+      ].join(","),
+    );
+    apply(CALLS);
+    const c = customer();
+    liveWizard(c, { hoursFail: true });
+    assert.equal(liveWizard(c).ok, true);
+    assert.equal(newWizard(customer()).status, 0);
+    // The live build's own writes to a number still work for an open customer.
+    must(`INSERT INTO public.phone_numbers (organization_id, e164, provider, status)
+        VALUES ('${c.org}', '+917900009999', 'sarvam', 'active');
+      UPDATE public.phone_numbers SET inbound_enabled = true WHERE organization_id = '${c.org}';`);
+    const closed = customer();
+    must(
+      `UPDATE public.organizations SET lifecycle_status = 'suspended' WHERE id = '${closed.org}';`,
+    );
+    assert.match(
+      exec(`INSERT INTO public.call_logs (organization_id, provider, direction, status)
+        VALUES ('${closed.org}', 'sarvam', 'outbound', 'initiated');`).stderr,
+      /CUSTOMER_NOT_ELIGIBLE/,
+    );
+    assert.deepEqual(checks().report.outbound_guard, { dial_column: true, triggers: 10 });
+    // A line left on a customer closed before the release is listed for the operator.
+    must(`UPDATE public.organizations SET lifecycle_status = 'cancelled' WHERE id = '${c.org}';`);
+    const listed = checks().report.closed_customer_numbers;
+    assert.deepEqual(
+      [listed.length, listed[0].organization_id, listed[0].number_ending],
+      [1, c.org, "....9999"],
+    );
+    assert.equal(fingerprint(), baseline);
+  });
+
   test("why the guard is a separate, later step: applied early it strands a live-wizard retry", (t) => {
     if (!ready(t)) return;
     assert.equal(
@@ -438,6 +487,7 @@ describe("release rehearsal", () => {
 
   test("rollback runs newest first only, with approval", (t) => {
     if (!ready(t)) return;
+    refused(approved("rollback", CALLS), /UNEXPECTED_HISTORY/);
     refused(approved("rollback", SAVE), /UNEXPECTED_HISTORY/);
     refused(approved("rollback", SCOPE), /UNEXPECTED_HISTORY/);
     refused(script("rollback", GUARD), /NOT_APPROVED/);
@@ -454,6 +504,24 @@ describe("release rehearsal", () => {
     const c = customer();
     liveWizard(c, { hoursFail: true });
     assert.equal(liveWizard(c).ok, true);
+    assert.equal(newWizard(customer()).status, 0);
+    assert.equal(fingerprint(), baseline);
+  });
+
+  test("removing the closed customer guards leaves both wizards working", (t) => {
+    if (!ready(t)) return;
+    assert.equal(
+      locks(source("docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql")),
+      [
+        "call_logs:AccessExclusiveLock",
+        "contacts:AccessExclusiveLock",
+        "leads:AccessExclusiveLock",
+        "phone_numbers:AccessExclusiveLock",
+        "sarvam_agent_events:AccessExclusiveLock",
+      ].join(","),
+    );
+    undo(CALLS);
+    assert.equal(liveWizard(customer()).agentSaved, true);
     assert.equal(newWizard(customer()).status, 0);
     assert.equal(fingerprint(), baseline);
   });

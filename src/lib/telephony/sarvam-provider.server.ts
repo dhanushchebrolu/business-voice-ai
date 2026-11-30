@@ -16,7 +16,6 @@ import {
   listCampaigns as apiListCampaigns,
   updateCampaign as apiUpdateCampaign,
   updateDeployment as apiUpdateDeployment,
-  uploadCohort as apiUploadCohort,
   type CreateInstantOutboundInput,
   type InstantOutboundResult,
   type SarvamApiClientConfig,
@@ -33,6 +32,7 @@ import {
   type SarvamDeploymentSummary,
   getDeployment as apiGetDeployment,
   setDeploymentStatus as apiSetDeploymentStatus,
+  SARVAM_CAMPAIGN_DISABLED_MESSAGE,
   type SarvamDeploymentDetail,
   type DeploymentWebhookConfig,
 } from "./sarvam-api-client.server.ts";
@@ -623,14 +623,11 @@ export class SarvamTelephonyAdapter implements TelephonyProviderAdapter {
   }
 
   /**
-   * Bulk cohort upload for the (experimental, gated-off-by-default)
-   * `sarvam_campaign` dispatch mode — see sarvam-api-client.server.ts's
-   * uploadCohort doc for this endpoint's MEDIUM-confidence, not-primary-
-   * source verification status. Never called from the default
-   * `instant_outbound_fallback` path.
+   * Bulk cohort upload for Sarvam-paced campaigns. Refused: those campaigns are disabled
+   * (SARVAM_CAMPAIGN_DISABLED_MESSAGE), so no contact is handed to Sarvam to dial.
    */
-  async uploadCohort(input: UploadCohortInput): Promise<UploadCohortResult> {
-    return apiUploadCohort(this.managementApiConfig("outbound"), input);
+  async uploadCohort(_input: UploadCohortInput): Promise<UploadCohortResult> {
+    throw new TelephonyAdapterError(SARVAM_CAMPAIGN_DISABLED_MESSAGE, 403);
   }
 
   /**

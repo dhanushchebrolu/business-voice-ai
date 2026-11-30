@@ -13,6 +13,7 @@ import { UNRESOLVED_SARVAM_STATUSES } from "./sarvam-call-review.ts";
 import { normalizeCustomerPhone } from "./phone-number.ts";
 import { finalizeTerminalCallSafely } from "./telephony/call-finalization.server.ts";
 import { isNumberSuppressed, OPT_OUT_NUMBER_MESSAGE } from "./contact-suppression.server.ts";
+import { OUTBOUND_ADMIN_PAUSED_MESSAGE } from "./number-line-state.ts";
 import {
   CALLING_HOURS_MESSAGE,
   hasPriorRelationship,
@@ -21,6 +22,9 @@ import {
   NO_RELATIONSHIP_MESSAGE,
   OUTBOUND_EMERGENCY_STOP_MESSAGE,
   outboundEmergencyStopActive,
+  customerClosedForCalls,
+  authorizeOutboundDial,
+  OUTBOUND_CUSTOMER_CLOSED_MESSAGE,
   staticEligibilityBlocker,
   withinCallingHours,
 } from "./outbound-eligibility.server.ts";
@@ -379,6 +383,9 @@ export async function sendSarvamInstantOutboundCall(
         : "Outbound calling is not configured on this platform yet.",
     );
   const webhookUrl = webhook.url;
+  // Every path, the admin test call included: a closed customer places no call.
+  if (await customerClosedForCalls(supabaseAdmin, phoneNumber.organization_id))
+    throw new Error(OUTBOUND_CUSTOMER_CLOSED_MESSAGE);
   // Do-not-call: refused before anything is written or dialled.
   if (await isNumberSuppressed(supabaseAdmin, phoneNumber.organization_id, toE164))
     throw new Error(OPT_OUT_NUMBER_MESSAGE);
@@ -465,6 +472,14 @@ export async function sendSarvamInstantOutboundCall(
     // The database refused the call row: every shared Sarvam slot is taken (nothing was reserved).
     if (/PROVIDER_CONCURRENCY_LIMIT/.test(admissionError.message))
       throw new Error(PROVIDER_BUSY_MESSAGE);
+    // The database's own do-not-call and admin pause refusals, then of a closed or ineligible
+    // customer (nothing was reserved).
+    if (/CUSTOMER_NOT_ELIGIBLE: opted_out/.test(admissionError.message))
+      throw new Error(OPT_OUT_NUMBER_MESSAGE);
+    if (/CUSTOMER_NOT_ELIGIBLE: admin_paused/.test(admissionError.message))
+      throw new Error(OUTBOUND_ADMIN_PAUSED_MESSAGE);
+    if (/CUSTOMER_NOT_ELIGIBLE/.test(admissionError.message))
+      throw new Error(OUTBOUND_CUSTOMER_CLOSED_MESSAGE);
     // The customer's own outbound limit (their campaign setting) is reached.
     const ownCap = orgLimitFromError(admissionError.message);
     if (ownCap !== null) throw new Error(orgBusyMessage(ownCap));
@@ -493,15 +508,21 @@ export async function sendSarvamInstantOutboundCall(
     await recordSarvamStartFailure(supabaseAdmin, call.id, new Error(CALLING_HOURS_MESSAGE));
     throw new Error(CALLING_HOURS_MESSAGE);
   }
-  // The database emergency stop, read again immediately before the provider
-  // request (a stop set after admission lands here): never started, no charge.
-  if (await outboundEmergencyStopActive(supabaseAdmin)) {
+  // The database emergency stop and the customer's status, read again immediately before the
+  // provider request (either set after admission lands here): never started, no charge.
+  const closedNow = await customerClosedForCalls(supabaseAdmin, phoneNumber.organization_id);
+  const stopped = (await outboundEmergencyStopActive(supabaseAdmin))
+    ? { reason: "emergency_stop", message: OUTBOUND_EMERGENCY_STOP_MESSAGE }
+    : closedNow || !(await authorizeOutboundDial(supabaseAdmin, call.id))
+      ? { reason: "customer_closed", message: OUTBOUND_CUSTOMER_CLOSED_MESSAGE }
+      : null;
+  if (stopped) {
     if (
-      (await recordSarvamStartFailure(supabaseAdmin, call.id, new Error("emergency_stop"))) ===
+      (await recordSarvamStartFailure(supabaseAdmin, call.id, new Error(stopped.reason))) ===
       "failed"
     )
       await finalizeTerminalCallSafely(supabaseAdmin, call.id);
-    throw new Error(OUTBOUND_EMERGENCY_STOP_MESSAGE);
+    throw new Error(stopped.message);
   }
 
   try {

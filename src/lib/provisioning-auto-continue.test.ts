@@ -416,9 +416,9 @@ describe("the sweep leaves a live number's deployment alone", () => {
     assert.equal(job(h.db)["status"], "succeeded");
   });
 
-  test("so does the first sweep after deployment, over jobs with the old marker", async () => {
+  test("so does a sweep over an authorized job with an older style of marker", async () => {
     const { h, calls, verified } = await changedInSarvam();
-    job(h.db)["diagnostics"] = { seenChange: "2026-11-27T09:00:00Z||" };
+    job(h.db)["diagnostics"] = { authorized: true, seenChange: "2026-11-27T09:00:00Z||" };
     assert.equal((await h.tick()).processed, 1);
     assert.deepEqual(h.mock.calls.log.slice(calls), []);
     assert.deepEqual(verifiedOf(h.db), verified);
@@ -541,5 +541,122 @@ describe("customer messages promise no notification", () => {
     });
     assert.ok(o.kind === "waiting");
     assert.doesNotMatch(o.customerMessage, /^Choose|Voice & language/);
+  });
+});
+
+describe("the sweep continues only jobs a person started or retried under this release", () => {
+  /** A job as the previous release left it: no authorization, no change mark. */
+  const oldJob = (over: Row) => ({
+    id: "run_old",
+    organization_id: ORG,
+    trigger: "customer_activate",
+    attempts: 1,
+    max_attempts: 5,
+    step_states: {},
+    diagnostics: { retryStreak: 0, step: "creating_agent" },
+    current_step: "waiting_for_agent",
+    created_at: "2026-11-01T00:00:00Z",
+    updated_at: "2026-11-01T00:00:00Z",
+    next_attempt_at: null,
+    ...over,
+  });
+  /** Everything is ready: any run of this job would create a deployment and go live. */
+  function ready(over: Row) {
+    const h = harness(world({ outbound: false }));
+    h.db.tables["provisioning_runs"] = [oldJob(over)];
+    return h;
+  }
+  const lifecycleOf = (h: ReturnType<typeof ready>) =>
+    table(h.db, "organizations").find((o) => o["id"] === ORG)!["lifecycle_status"];
+  const untouchedBy = (h: ReturnType<typeof ready>) => {
+    assert.deepEqual(h.mock.calls.log, [], "no Sarvam call");
+    assert.equal(number(h.db)["status"], "provisioning");
+    assert.equal(lifecycleOf(h), "setup_paid", "not moved on");
+    assert.equal(job(h.db)["attempts"], 1);
+  };
+  const due = { status: "pending", next_attempt_at: "2026-11-01T00:00:00Z" };
+
+  const backlog: [string, Row][] = [
+    ["waiting, no mark", { status: "waiting" }],
+    ["waiting, marked, unauthorized", { status: "waiting", diagnostics: { seenChange: "x#" } }],
+    ["waiting, authorized, no mark", { status: "waiting", diagnostics: { authorized: true } }],
+    ["a due retry", due],
+    ["stuck running", { status: "running" }],
+    ["a payment-time job", { ...due, trigger: "setup_fee" }],
+    ["authorized spelled as text", { ...due, diagnostics: { authorized: "true" } }],
+  ];
+  for (const [name, over] of backlog)
+    test(`old job (${name}): held through every sweep, even after a watched change`, async () => {
+      const h = ready(over);
+      for (let i = 0; i < 3; i++) {
+        const result = await h.tick();
+        assert.deepEqual([result.processed, result.held], [0, 1]);
+        number(h.db)["sarvam_number_confirmed_at"] = `2026-11-28T09:0${i}:00Z`;
+      }
+      untouchedBy(h);
+    });
+
+  test("the runner itself refuses an unattended attempt on an unauthorized job", async () => {
+    const h = ready(due);
+    const result = await h.run(h.db.client, {
+      organizationId: ORG,
+      trigger: "customer_activate",
+      onlyRunId: "run_old",
+    });
+    assert.equal(result.claimed, false);
+    untouchedBy(h);
+  });
+
+  for (const trigger of ["admin_retry", "customer_activate"] as const)
+    test(`an explicit ${trigger} authorizes the old job and runs it`, async () => {
+      const h = ready({ status: "waiting" });
+      const result = await h.run(h.db.client, { organizationId: ORG, trigger, force: true });
+      assert.equal(result.claimed, true);
+      assert.equal((job(h.db)["diagnostics"] as Row)["authorized"], true);
+      assert.equal(number(h.db)["status"], "active");
+    });
+
+  test("the customer's own click on an old waiting job authorizes it", async () => {
+    const h = ready({ status: "waiting" });
+    await h.submit();
+    assert.equal((job(h.db)["diagnostics"] as Row)["authorized"], true);
+    assert.equal(number(h.db)["status"], "active");
+  });
+
+  test("authorization is written by the claim, so a crashed attempt is still recovered", async () => {
+    const h = ready({ status: "waiting" });
+    // The Worker stops mid-attempt: nothing after the claim is written.
+    void runProvisioning(
+      h.db.client,
+      { organizationId: ORG, trigger: "admin_retry" },
+      () => new Promise<never>(() => {}),
+      () => new Date(T0),
+    );
+    for (let i = 0; i < 100 && job(h.db)["status"] !== "running"; i++)
+      await new Promise((r) => setImmediate(r));
+    assert.equal(job(h.db)["status"], "running");
+    assert.equal((job(h.db)["diagnostics"] as Row)["authorized"], true);
+    job(h.db)["updated_at"] = "2026-11-01T00:00:00Z";
+    assert.equal((await h.tick()).processed, 1);
+  });
+
+  test("a backlog of old jobs takes no slot from an authorized one", async () => {
+    const h = ready(due);
+    for (let i = 0; i < 20; i++)
+      table(h.db, "provisioning_runs").push(
+        oldJob({ ...due, id: `old_${i}`, organization_id: `org_${i}` }),
+      );
+    table(h.db, "provisioning_runs").push(
+      oldJob({ ...due, id: "run_new", organization_id: OTHER, diagnostics: { authorized: true } }),
+    );
+    const tried: string[] = [];
+    const result = await sweepProvisioningRetries(h.db.client, {
+      now: new Date(T0),
+      run: async (_a, i) => {
+        tried.push(i.organizationId);
+        return { runId: "x", claimed: true, status: "waiting", result: null };
+      },
+    });
+    assert.deepEqual([tried, result.held], [[OTHER], 21]);
   });
 });

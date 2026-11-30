@@ -1,5 +1,9 @@
 # One supervised Sarvam outbound call: current state and go-live steps
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Prepared 2026-11-18. It adds to `docs/outbound-release-execution-checklist.md`
 (Gates 0–6, already run) and replaces nothing in it. Campaign dispatch stays
 off throughout. Every **GATE** needs its own explicit approval.

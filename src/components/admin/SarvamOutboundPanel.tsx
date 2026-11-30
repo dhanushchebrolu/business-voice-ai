@@ -43,6 +43,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { describeLineAlert, holdOf, lineAlertOf } from "@/lib/number-line-state";
 
 interface PanelNumber {
   id: string;
@@ -54,6 +55,7 @@ interface PanelNumber {
   connection_id: string | null;
   agent_config_id: string | null;
   provider_deployment_id?: string | null;
+  metadata?: unknown;
 }
 
 interface PanelProps {
@@ -438,7 +440,19 @@ export function SarvamOutboundPanel({ orgId, agent, numbers, connections, onChan
             {sarvamNumbers.map((n) => (
               <li key={n.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
                 <span className="font-mono">{n.display_number ?? n.e164}</span>
-                <StatusPill tone={n.status === "active" ? "live" : "idle"}>{n.status}</StatusPill>
+                <StatusPill
+                  tone={lineAlertOf(n.metadata) ? "error" : n.status === "active" ? "live" : "idle"}
+                >
+                  {lineAlertOf(n.metadata) ? `${n.status} · line unconfirmed` : n.status}
+                </StatusPill>
+                {holdOf(n.metadata) ? (
+                  <span className="text-xs text-muted-foreground">Admin pause</span>
+                ) : null}
+                {lineAlertOf(n.metadata) ? (
+                  <span className="w-full text-xs text-destructive">
+                    {describeLineAlert(lineAlertOf(n.metadata)!)}
+                  </span>
+                ) : null}
                 <span className="text-xs text-muted-foreground">
                   Outbound {n.outbound_enabled ? "on" : "off"}
                   {n.connection_id ? "" : " · no connection"}
@@ -800,7 +814,9 @@ export function SarvamOutboundPanel({ orgId, agent, numbers, connections, onChan
           const e164 = normalizeCustomerPhone(importE164.trim(), null);
           if (!e164) throw new Error("Enter the number with its country code, e.g. +91…");
           const imported = await importNumber({ data: { provider: "sarvam", e164, reason } });
-          await assign({ data: { numberId: imported.id, toOrgId: orgId, reason } });
+          await assign({
+            data: { numberId: imported.id, toOrgId: orgId, expectedOrgId: null, reason },
+          });
           toast.success("Number imported and assigned");
           setImportE164("");
           refresh();
@@ -824,10 +840,14 @@ export function SarvamOutboundPanel({ orgId, agent, numbers, connections, onChan
         }
         onConfirm={async (reason) => {
           if (!deploymentAction) return;
-          await changeDeploymentStatus({ data: { orgId, ...deploymentAction, reason } });
-          toast.success(
-            deploymentAction.action === "pause" ? "Deployment paused" : "Deployment resumed",
-          );
+          const { warning } = await changeDeploymentStatus({
+            data: { orgId, ...deploymentAction, reason },
+          });
+          if (warning) toast.warning(warning);
+          else
+            toast.success(
+              deploymentAction.action === "pause" ? "Deployment paused" : "Deployment resumed",
+            );
           void deployments.refetch();
         }}
       />
@@ -895,7 +915,9 @@ export function SarvamOutboundPanel({ orgId, agent, numbers, connections, onChan
         }
         onConfirm={async (reason) => {
           if (!poolNumberId) throw new Error("Choose a number");
-          await assign({ data: { numberId: poolNumberId, toOrgId: orgId, reason } });
+          await assign({
+            data: { numberId: poolNumberId, toOrgId: orgId, expectedOrgId: null, reason },
+          });
           toast.success("Number assigned");
           setPoolNumberId("");
           void pool.refetch();
@@ -919,17 +941,27 @@ export function SarvamOutboundPanel({ orgId, agent, numbers, connections, onChan
         }
         description={
           numberAction?.kind === "release"
-            ? `Releases ${numberAction.number.e164} from this customer and turns all calling off. This cannot be undone here.`
-            : `Applies to ${numberAction?.number.e164 ?? "this number"}.`
+            ? `Pauses the Sarvam deployment answering ${numberAction.number.e164}, then releases the number from this customer and turns all calling off. This cannot be undone here.`
+            : numberAction?.kind === "activate" && numberAction.number.status === "suspended"
+              ? `Reactivates ${numberAction.number.e164}: resumes its paused Sarvam deployment, so calls are answered again.`
+              : `Applies to ${numberAction?.number.e164 ?? "this number"}.`
         }
         onConfirm={async (reason) => {
           if (!numberAction) return;
           const numberId = numberAction.number.id;
-          if (numberAction.kind === "activate") await activate({ data: { numberId, reason } });
-          else if (numberAction.kind === "release") await release({ data: { numberId, reason } });
+          if (numberAction.kind === "activate")
+            await activate({ data: { numberId, expectedOrgId: orgId, reason } });
+          else if (numberAction.kind === "release")
+            await release({ data: { numberId, expectedOrgId: orgId, reason } });
           else
             await setDirection({
-              data: { numberId, direction: "outbound", enabled: numberAction.enabled, reason },
+              data: {
+                numberId,
+                direction: "outbound",
+                enabled: numberAction.enabled,
+                expectedOrgId: orgId,
+                reason,
+              },
             });
           toast.success("Number updated");
           refresh();

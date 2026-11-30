@@ -1,3 +1,4 @@
+import { assertNotProtected } from "@/lib/protected-customers";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { assertPlatformAdmin, writeAudit } from "@/lib/platform-admin.server";
@@ -596,6 +597,7 @@ export const confirmSarvamNumber = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
+    assertNotProtected(data.orgId, "confirming a number");
     const detail = await loadDetail(data.orgId);
     const number = detail.numbers.find((n) => n.provider === "sarvam");
     if (!number) throw new Error("This customer has no Sarvam number assigned.");
@@ -645,6 +647,7 @@ export const clearAdmissionBlock = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
+    assertNotProtected(data.orgId, "clearing an admission block");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: cleared, error } = await supabaseAdmin
       .from("phone_numbers")
@@ -806,6 +809,7 @@ export const reverifyLiveDeployment = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
+    assertNotProtected(data.orgId, "re-verifying the live deployment");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: agent, error } = await supabaseAdmin
       .from("agent_configs")

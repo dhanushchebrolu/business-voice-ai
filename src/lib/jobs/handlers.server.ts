@@ -9,6 +9,8 @@ import { staleWebhookClaims, WEBHOOK_MAX_ATTEMPTS } from "../telephony/webhook-c
  * Job kinds and their handlers. Deliberately absent: payment expiry (payment
  * enforcement is unchanged); a job of an unknown kind is dead-lettered, never run.
  *
+ *   sweep.sarvam_campaign_stop  while a global stop is on, stop the campaigns Sarvam paces
+ *                           and fail unless Sarvam shows them stopped (once a minute)
  *   campaign.dispatch       dial due contacts of running campaigns (once a
  *                           minute); runs only when CAMPAIGN_DISPATCH_ENABLED=true
  *   sweep.sarvam_reconcile  find unresolved Sarvam outbound calls, enqueue one
@@ -100,6 +102,19 @@ export function buildJobHandlers(deps: HandlerDeps): Record<string, JobHandler> 
   const now = () => deps.now?.() ?? new Date();
 
   return {
+    // Never behind the dispatch switch: Sarvam dials these campaigns whatever it says.
+    "sweep.sarvam_campaign_stop": async () => {
+      const { stopSarvamCampaignsForGlobalStop } =
+        await import("../sarvam-outbound-mode.server.ts");
+      const { getTelephonyAdapter } = await import("../telephony.server.ts");
+      const { SarvamTelephonyAdapter } = await import("../telephony/sarvam-provider.server.ts");
+      const adapter = getTelephonyAdapter("sarvam");
+      return stopSarvamCampaignsForGlobalStop(
+        supabaseAdmin,
+        adapter instanceof SarvamTelephonyAdapter ? adapter : null,
+      );
+    },
+
     "campaign.dispatch": async () => {
       if (!campaignDispatchEnabled()) return { skipped: "disabled" };
       // The global outbound kill switch stops campaign dialling as well.

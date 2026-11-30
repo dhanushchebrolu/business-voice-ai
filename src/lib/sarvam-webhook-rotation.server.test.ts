@@ -210,7 +210,15 @@ describe("rotation workflow with a durable recovery marker (mocked Sarvam)", () 
     }),
   ];
   const world = (numbers?: Record<string, unknown>[]) =>
-    memorySupabase({ tables: { phone_numbers: numbers ?? numbersDefault() } });
+    memorySupabase({
+      tables: {
+        organizations: [
+          { id: ORG, lifecycle_status: "active" },
+          { id: OTHER, lifecycle_status: "active" },
+        ],
+        phone_numbers: numbers ?? numbersDefault(),
+      },
+    });
   const markerOn = (db: ReturnType<typeof world>, id = "n1") =>
     recoveryMarkerOf(db.tables["phone_numbers"]!.find((n) => n["id"] === id)!["metadata"]);
 

@@ -42,6 +42,8 @@ export function periodicJobs(now: Date): { kind: string; idempotencyKey: string 
   const minute = iso.slice(0, 16);
   const fiveMinute = `${iso.slice(0, 14)}${String(Math.floor(now.getUTCMinutes() / 5) * 5).padStart(2, "0")}`;
   return [
+    // First: a global stop reaches Sarvam's own campaigns before any other work.
+    { kind: "sweep.sarvam_campaign_stop", idempotencyKey: `sweep.sarvam_campaign_stop:${minute}` },
     { kind: "sweep.call_finalization", idempotencyKey: `sweep.call_finalization:${minute}` },
     { kind: "campaign.dispatch", idempotencyKey: `campaign.dispatch:${minute}` },
     {

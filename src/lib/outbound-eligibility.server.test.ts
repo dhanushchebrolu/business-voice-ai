@@ -5,6 +5,7 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { memorySupabase } from "./payments/memory-supabase.test-helper.ts";
 import {
+  authorizeOutboundDial,
   callingWindow,
   hasPriorRelationship,
   isDestinationCountryAllowed,
@@ -311,5 +312,23 @@ describe("every outbound path checks the pilot allowlist; no bypass (GATE C4 H2)
       "src/lib/campaign-dispatch.server.ts",
       "src/lib/sarvam-outbound-call.server.ts",
     ]);
+  });
+});
+
+describe("dial authorization", () => {
+  const ask = (rpc: () => unknown) =>
+    authorizeOutboundDial({ rpc } as unknown as Parameters<typeof authorizeOutboundDial>[0], "c1");
+
+  test("only an explicit 'authorized' allows the dial; every failure refuses it", async () => {
+    assert.equal(await ask(async () => ({ data: { result: "authorized" }, error: null })), true);
+    for (const rpc of [
+      async () => ({ data: { result: "refused" }, error: null }),
+      async () => ({ data: null, error: null }),
+      async () => ({ data: { result: "authorized" }, error: { message: "x" } }),
+      async () => {
+        throw new Error("network down");
+      },
+    ])
+      assert.equal(await ask(rpc), false);
   });
 });

@@ -1,5 +1,9 @@
 # GATE C4-H1 — production migration 20261122090000 (campaign retry limits)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Status: **executed 2026-11-21 (owner-approved).** Applied with
 `docs/gate-c4h1-execute-20261122090000.sql` (SHA-256 `26f7284a…c09c`): result
 row with `"constraints": 2` and `"existing_data_unchanged": true`; verification

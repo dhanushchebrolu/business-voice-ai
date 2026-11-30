@@ -1,6 +1,7 @@
+import { assertNotProtected } from "@/lib/protected-customers";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { assertPlatformAdmin, writeAudit } from "@/lib/platform-admin.server";
+import { assertPlatformAdmin, writeAudit, type PlatformAdmin } from "@/lib/platform-admin.server";
 import { getTelephonyAdapter, providerStatus, TELEPHONY_PROVIDERS } from "@/lib/telephony.server";
 import { runProvisioning } from "@/lib/provisioning-runs.server";
 import { TelephonyAdapterError } from "@/lib/telephony/adapter";
@@ -9,10 +10,21 @@ import type { Json } from "@/integrations/supabase/types";
 import { UNRESOLVED_SARVAM_STATUSES } from "@/lib/sarvam-call-review";
 import {
   activateAssignedNumber,
+  pauseReportOf,
+  removeAdminHold,
+  setAssignedNumberDirection,
   assignNumberToOrganization,
   findOtherE164Holder,
   NUMBER_HELD_MESSAGE,
+  releaseAssignedNumber,
+  suspendAssignedNumber,
 } from "@/lib/phone-number-assignment.server";
+
+/** The owner the admin's screen showed (null: the pool). A change since then is refused. */
+function requireExpectedOwner(input: { expectedOrgId?: string | null }) {
+  if (input.expectedOrgId !== null && typeof input.expectedOrgId !== "string")
+    throw new Error("expectedOrgId is required: the current owner, or null for the pool");
+}
 
 /**
  * Admin telephony control plane: phone-number lifecycle and the
@@ -83,10 +95,9 @@ interface ImportPoolNumberInput {
  * Adds an already-acquired number to the unassigned pool (organization_id
  * NULL, status 'available') instead of attaching it to a client directly.
  * This is the supply side of automatic provisioning: an admin buys/imports
- * numbers ahead of demand here, and claimAvailablePhoneNumber
- * (phone-number-pool.server.ts) atomically hands one to whichever
- * organization's setup payment clears next — see the
- * 20260912160000_phone_number_pool.sql migration for the schema this needs.
+ * numbers ahead of demand here and assigns one to a customer with
+ * reassignPhoneNumber; nothing hands them out automatically. Schema:
+ * 20260912160000_phone_number_pool.sql.
  */
 export const importPhoneNumberToPool = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -163,6 +174,7 @@ export const provisionPhoneNumber = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
+    assertNotProtected(data.orgId, "assigning a number");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: org } = await supabaseAdmin
@@ -171,6 +183,10 @@ export const provisionPhoneNumber = createServerFn({ method: "POST" })
       .eq("id", data.orgId)
       .maybeSingle();
     if (!org) throw new Error("Client not found");
+    // Before anything is bought: a closed customer is given no number.
+    const { closedCustomerReason } = await import("@/lib/sarvam-resume-guard.server");
+    const closedBefore = await closedCustomerReason(supabaseAdmin, data.orgId);
+    if (closedBefore) throw new Error(`No number was provisioned: ${closedBefore}.`);
 
     let e164 = data.e164 ?? "";
     let providerNumberId = data.providerNumberId ?? null;
@@ -192,6 +208,12 @@ export const provisionPhoneNumber = createServerFn({ method: "POST" })
     }
 
     if (await findOtherE164Holder(supabaseAdmin, e164)) throw new Error(NUMBER_HELD_MESSAGE);
+    // Again at the write itself; the database trigger makes the same check atomically.
+    const closedNow = await closedCustomerReason(supabaseAdmin, data.orgId);
+    if (closedNow)
+      throw new Error(
+        `The number was not assigned: ${closedNow}.${data.purchase ? ` ${e164} was bought: import it to the pool.` : ""}`,
+      );
 
     const { data: row, error } = await supabaseAdmin
       .from("phone_numbers")
@@ -224,11 +246,33 @@ export const provisionPhoneNumber = createServerFn({ method: "POST" })
     return { id: row.id, e164 };
   });
 
+/** Records a suspend or release that paused only part of what it had to, then rethrows. */
+const auditIncompletePause =
+  (
+    admin: PlatformAdmin,
+    action: string,
+    data: { numberId: string; expectedOrgId: string | null; reason: string },
+  ) =>
+  async (err: Error): Promise<never> => {
+    const report = pauseReportOf(err);
+    if (report)
+      await writeAudit(admin, {
+        action,
+        entityType: "phone_number",
+        entityId: data.numberId,
+        organizationId: data.expectedOrgId,
+        newValue: { ...report },
+        reason: data.reason,
+      });
+    throw err;
+  };
+
 /** Marks a provisioning number active and ready to receive traffic. */
 export const activatePhoneNumber = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { numberId: string; reason: string }) => {
+  .inputValidator((input: { numberId: string; expectedOrgId: string | null; reason: string }) => {
     if (!input?.numberId) throw new Error("numberId is required");
+    requireExpectedOwner(input);
     if (!input.reason?.trim()) throw new Error("A reason is required");
     return input;
   })
@@ -236,11 +280,14 @@ export const activatePhoneNumber = createServerFn({ method: "POST" })
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    // Serialized with provisioning, and refused while Sarvam is not answering the number.
-    const before = await activateAssignedNumber(supabaseAdmin, data.numberId);
+    // Serialized with provisioning; a suspended number's line is resumed here and nowhere else.
+    const before = await activateAssignedNumber(supabaseAdmin, {
+      numberId: data.numberId,
+      expectedOrgId: data.expectedOrgId,
+    }).catch(auditIncompletePause(admin, "NUMBER_REACTIVATE_INCOMPLETE", data));
 
     await writeAudit(admin, {
-      action: "NUMBER_ASSIGNED",
+      action: before.status === "suspended" ? "NUMBER_REACTIVATED" : "NUMBER_ASSIGNED",
       entityType: "phone_number",
       entityId: data.numberId,
       organizationId: before.organization_id,
@@ -254,11 +301,19 @@ export const activatePhoneNumber = createServerFn({ method: "POST" })
 /** Moves a number to a different organization (or from the pool) — see assignNumberToOrganization for the rules. */
 export const reassignPhoneNumber = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { numberId: string; toOrgId: string; reason: string }) => {
-    if (!input?.numberId || !input.toOrgId) throw new Error("numberId and toOrgId are required");
-    if (!input.reason?.trim()) throw new Error("A reason is required");
-    return input;
-  })
+  .inputValidator(
+    (input: {
+      numberId: string;
+      toOrgId: string;
+      expectedOrgId: string | null;
+      reason: string;
+    }) => {
+      if (!input?.numberId || !input.toOrgId) throw new Error("numberId and toOrgId are required");
+      requireExpectedOwner(input);
+      if (!input.reason?.trim()) throw new Error("A reason is required");
+      return input;
+    },
+  )
   .handler(async ({ data, context }) => {
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -266,6 +321,7 @@ export const reassignPhoneNumber = createServerFn({ method: "POST" })
     const before = await assignNumberToOrganization(supabaseAdmin, {
       numberId: data.numberId,
       toOrgId: data.toOrgId,
+      expectedOrgId: data.expectedOrgId,
     });
 
     await writeAudit(admin, {
@@ -282,8 +338,9 @@ export const reassignPhoneNumber = createServerFn({ method: "POST" })
 
 export const suspendPhoneNumber = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { numberId: string; reason: string }) => {
+  .inputValidator((input: { numberId: string; expectedOrgId: string | null; reason: string }) => {
     if (!input?.numberId) throw new Error("numberId is required");
+    requireExpectedOwner(input);
     if (!input.reason?.trim()) throw new Error("A reason is required");
     return input;
   })
@@ -291,18 +348,12 @@ export const suspendPhoneNumber = createServerFn({ method: "POST" })
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data: before } = await supabaseAdmin
-      .from("phone_numbers")
-      .select("status, organization_id")
-      .eq("id", data.numberId)
-      .maybeSingle();
-    if (!before) throw new Error("Number not found");
-
-    const { error } = await supabaseAdmin
-      .from("phone_numbers")
-      .update({ status: "suspended", suspended_reason: data.reason })
-      .eq("id", data.numberId);
-    if (error) throw error;
+    // Under the number's lock; its Sarvam deployment is paused and confirmed first.
+    const before = await suspendAssignedNumber(supabaseAdmin, {
+      numberId: data.numberId,
+      expectedOrgId: data.expectedOrgId,
+      reason: data.reason,
+    }).catch(auditIncompletePause(admin, "NUMBER_SUSPEND_INCOMPLETE", data));
 
     await writeAudit(admin, {
       action: "NUMBER_SUSPENDED",
@@ -318,8 +369,9 @@ export const suspendPhoneNumber = createServerFn({ method: "POST" })
 
 export const releasePhoneNumber = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { numberId: string; reason: string }) => {
+  .inputValidator((input: { numberId: string; expectedOrgId: string | null; reason: string }) => {
     if (!input?.numberId) throw new Error("numberId is required");
+    requireExpectedOwner(input);
     if (!input.reason?.trim()) throw new Error("A reason is required");
     return input;
   })
@@ -327,14 +379,13 @@ export const releasePhoneNumber = createServerFn({ method: "POST" })
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data: before } = await supabaseAdmin
-      .from("phone_numbers")
-      .select("*")
-      .eq("id", data.numberId)
-      .maybeSingle();
-    if (!before) throw new Error("Number not found");
-    if (before.status === "released") throw new Error("This number is already released");
+    // Under the number's lock; its Sarvam deployment is paused and confirmed first.
+    const before = await releaseAssignedNumber(supabaseAdmin, {
+      numberId: data.numberId,
+      expectedOrgId: data.expectedOrgId,
+    }).catch(auditIncompletePause(admin, "NUMBER_RELEASE_INCOMPLETE", data));
 
+    // Given back to the provider only once ClickAI has released it.
     if (before.provider_number_id) {
       const adapter = getTelephonyAdapter(before.provider);
       if (adapter) {
@@ -342,22 +393,10 @@ export const releasePhoneNumber = createServerFn({ method: "POST" })
           await adapter.releaseNumber(before.provider_number_id);
         } catch (err) {
           console.error("telephony:release_provider_number_failed", (err as Error).message);
-          // Continue: the platform-side release must not be blocked by a
-          // provider-side error the admin can retry manually.
+          // The platform-side release stands; the admin can retry at the provider.
         }
       }
     }
-
-    const { error } = await supabaseAdmin
-      .from("phone_numbers")
-      .update({
-        status: "released",
-        released_at: new Date().toISOString(),
-        inbound_enabled: false,
-        outbound_enabled: false,
-      })
-      .eq("id", data.numberId);
-    if (error) throw error;
 
     await writeAudit(admin, {
       action: "NUMBER_RELEASED",
@@ -378,11 +417,14 @@ export const setNumberDirection = createServerFn({ method: "POST" })
       numberId: string;
       direction: "inbound" | "outbound";
       enabled: boolean;
+      expectedOrgId: string | null;
       reason: string;
     }) => {
       if (!input?.numberId) throw new Error("numberId is required");
       if (input.direction !== "inbound" && input.direction !== "outbound")
         throw new Error("Invalid direction");
+      if (typeof input.enabled !== "boolean") throw new Error("enabled must be true or false");
+      requireExpectedOwner(input);
       if (!input.reason?.trim()) throw new Error("A reason is required");
       return input;
     },
@@ -391,21 +433,13 @@ export const setNumberDirection = createServerFn({ method: "POST" })
     const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    const { data: before } = await supabaseAdmin
-      .from("phone_numbers")
-      .select("status, organization_id, inbound_enabled, outbound_enabled")
-      .eq("id", data.numberId)
-      .maybeSingle();
-    if (!before) throw new Error("Number not found");
-    if (data.enabled && before.status !== "active")
-      throw new Error("Only an active number can have inbound/outbound enabled");
-
+    const { before, warning } = await setAssignedNumberDirection(supabaseAdmin, {
+      numberId: data.numberId,
+      expectedOrgId: data.expectedOrgId,
+      direction: data.direction,
+      enabled: data.enabled,
+    });
     const column = data.direction === "inbound" ? "inbound_enabled" : "outbound_enabled";
-    const { error } = await supabaseAdmin
-      .from("phone_numbers")
-      .update({ [column]: data.enabled } as never)
-      .eq("id", data.numberId);
-    if (error) throw error;
 
     await writeAudit(admin, {
       action: data.direction === "inbound" ? "NUMBER_INBOUND_SET" : "NUMBER_OUTBOUND_SET",
@@ -413,7 +447,35 @@ export const setNumberDirection = createServerFn({ method: "POST" })
       entityId: data.numberId,
       organizationId: before.organization_id,
       oldValue: { [column]: before[column] },
-      newValue: { [column]: data.enabled },
+      newValue: { [column]: data.enabled, ...(warning ? { warning } : {}) },
+      reason: data.reason,
+    });
+    return { ok: true as const, warning };
+  });
+
+/** Lifts an admin hold on a number. Starts nothing by itself. */
+export const removeNumberHold = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { numberId: string; expectedOrgId: string | null; reason: string }) => {
+    if (!input?.numberId) throw new Error("numberId is required");
+    requireExpectedOwner(input);
+    if (!input.reason?.trim()) throw new Error("A reason is required");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    const admin = await assertPlatformAdmin(context.supabase, context.userId, "numbers.write");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const before = await removeAdminHold(supabaseAdmin, {
+      numberId: data.numberId,
+      expectedOrgId: data.expectedOrgId,
+    });
+    await writeAudit(admin, {
+      action: "NUMBER_HOLD_REMOVED",
+      entityType: "phone_number",
+      entityId: data.numberId,
+      organizationId: before.organization_id,
+      oldValue: { hold: before.hold },
+      newValue: { hold: null },
       reason: data.reason,
     });
     return { ok: true as const };

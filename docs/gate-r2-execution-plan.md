@@ -1,5 +1,9 @@
 # GATE R2: production migration execution plan (prepared, NOT executed)
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Prepared 2026-11-20 for review. Nothing in this plan has been run against production. The only production access while preparing it was read-only (identity, permissions, migration-history format and transaction behaviour of the query channel).
 
 **Scope:** migrations `20261119090000` and `20261120090000`, nothing else. No deploy, no Sarvam change, no agent/number/credential/campaign change.

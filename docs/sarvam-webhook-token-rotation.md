@@ -1,5 +1,8 @@
 # Rotating the Sarvam webhook token (`SARVAM_WEBHOOK_SECRET`)
 
+> `wrangler secret put` creates and deploys a Worker version. Never between a release upload and its
+> deploy (`production-deployment-runbook.md`, steps 6 to 8).
+
 Every step that touches production needs explicit approval at the time. Never
 paste a token into chat, tickets, logs or audit reasons.
 

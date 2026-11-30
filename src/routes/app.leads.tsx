@@ -50,8 +50,30 @@ function LeadsPage() {
   const lifecycle = ws?.organization?.lifecycle_status ?? "not_provisioned";
   const type = getBusinessType(ws?.business?.business_type);
 
-  async function updateStatus(id: string, status: string) {
-    const { error } = await supabase.from("leads").update({ status }).eq("id", id);
+  async function updateStatus(lead: { id: string; status: string }, status: string) {
+    // A do-not-contact entry is cleared only by the audited reversal: the database refuses
+    // anyone but an owner or admin giving a reason, and every other change to its status.
+    if (lead.status === "do_not_contact" && status !== lead.status) {
+      const reason = window.prompt(
+        "This person asked not to be contacted. Why should they be removed from the do-not-contact list? (owners and admins only)",
+      );
+      if (reason === null) return;
+      // reverse_lead_opt_out (migration 20261205100000) is not in the generated types yet.
+      const rpc = supabase.rpc.bind(supabase) as unknown as (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => PromiseLike<{ error: { message: string } | null }>;
+      const { error } = await rpc("reverse_lead_opt_out", {
+        p_lead_id: lead.id,
+        p_organization_id: ws?.organization?.id,
+        p_reason: reason,
+      });
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+    }
+    const { error } = await supabase.from("leads").update({ status }).eq("id", lead.id);
     if (error) {
       toast.error("Could not update this contact.");
       return;
@@ -108,7 +130,7 @@ function LeadsPage() {
                       {new Date(lead.created_at).toLocaleDateString()}
                     </td>
                     <td className="px-5 py-2.5">
-                      <Select value={lead.status} onValueChange={(v) => updateStatus(lead.id, v)}>
+                      <Select value={lead.status} onValueChange={(v) => updateStatus(lead, v)}>
                         <SelectTrigger className="h-8 w-[130px] text-xs">
                           <SelectValue />
                         </SelectTrigger>

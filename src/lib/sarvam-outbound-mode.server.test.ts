@@ -350,8 +350,18 @@ describe("launch and admin wiring", () => {
 });
 
 describe("admin Sarvam campaign status changes", () => {
-  const db = (campaigns: Record<string, unknown>[], agents: Record<string, unknown>[]) =>
-    memorySupabase({ tables: { campaigns, agent_configs: agents } }).client;
+  const db = (
+    campaigns: Record<string, unknown>[],
+    agents: Record<string, unknown>[],
+    lifecycle = "active",
+  ) =>
+    memorySupabase({
+      tables: {
+        campaigns,
+        agent_configs: agents,
+        organizations: ["org_a", "org_b"].map((id) => ({ id, lifecycle_status: lifecycle })),
+      },
+    }).client;
   const readyAgent = {
     id: "agent_a",
     organization_id: "org_a",
@@ -368,8 +378,15 @@ describe("admin Sarvam campaign status changes", () => {
       organization_id: "org_a",
       agent_config_id: "agent_a",
       provider_campaign_id: "sv_1",
+      dispatch_mode: "sarvam_campaign",
+      status: "draft",
     },
   ];
+  /** Sarvam reporting that the campaign runs the confirmed outbound agent. */
+  const getCampaign = async (campaignId: string) => ({
+    campaignId,
+    raw: { app_id: "app_a-out", app_version: 3 },
+  });
 
   test("stopping and name-only changes always pass, even for an unknown campaign", async () => {
     for (const status of [undefined, "", "paused", "Cancelled", "stopped"]) {
@@ -402,12 +419,25 @@ describe("admin Sarvam campaign status changes", () => {
     }
   });
 
+  test("a closed customer's Sarvam campaign cannot be started or resumed, only stopped", async () => {
+    for (const closed of ["suspended", "cancelled", "archived"]) {
+      const client = db(mapped, [readyAgent], closed);
+      const check = (status: string) =>
+        checkSarvamCampaignStatusChange(client, { providerCampaignId: "sv_1", status });
+      assert.equal((await check("active")).ok, false, closed);
+      assert.equal((await check("paused")).ok, true, closed);
+    }
+  });
+
   test("starting or resuming needs a mapped campaign whose agent version is outbound-ready", async () => {
     const ok = await checkSarvamCampaignStatusChange(db(mapped, [readyAgent]), {
       providerCampaignId: "sv_1",
       status: "active",
+      getCampaign,
     });
-    assert.deepEqual(ok, { ok: true, organizationId: "org_a" });
+    // Nothing is wrong with it, and it is refused all the same: these campaigns are disabled.
+    assert.equal(ok.ok, false);
+    assert.match((ok as { reason: string }).reason, /Sarvam-paced campaigns are disabled/);
 
     const notReady = await checkSarvamCampaignStatusChange(
       db(mapped, [{ ...readyAgent, sarvam_outbound_app_version: 4 }]),
@@ -443,11 +473,12 @@ describe("admin Sarvam campaign status changes", () => {
       body,
       /assertPlatformAdmin\(context\.supabase, context\.userId, "numbers\.write"\)/,
     );
-    const check = body.indexOf("checkSarvamCampaignStatusChange(");
-    const call = body.indexOf("adapter.updateCampaign(");
-    assert.ok(check > -1 && call > check, "readiness is checked before any Sarvam request");
+    // Checking, sending and confirming are one function (sarvam-campaign-safety.test.ts);
+    // the action never talks to Sarvam about a campaign itself.
+    assert.match(body, /await changeSarvamCampaign\(supabaseAdmin, adapter, \{/);
+    assert.doesNotMatch(body, /\.updateCampaign\(/);
     for (const outcome of [
-      "refused_not_outbound_ready",
+      "SARVAM_CAMPAIGN_STOP_UNCONFIRMED",
       "refused_sarvam_not_connected",
       '"error"',
       '"updated"',

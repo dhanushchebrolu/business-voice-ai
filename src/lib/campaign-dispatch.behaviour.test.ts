@@ -1,6 +1,8 @@
-import { test, describe } from "node:test";
+import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import {
+  applyOutcomeToCampaignContact,
   dispatchDueCampaigns,
   type CampaignAdmission,
   type CampaignAdmissionRequest,
@@ -114,6 +116,8 @@ function setup(contactCount: number) {
       campaign_contacts: campaignContacts,
       call_logs: [],
     },
+    // The final dial authorization; its SQL is tested against PostgreSQL.
+    rpc: { authorize_outbound_dial: () => ({ result: "authorized" }) },
     uniques: [
       // idx_call_logs_sarvam_outbound_number_reservation
       {
@@ -565,6 +569,26 @@ describe("campaign dispatch — only the customer's outbound agent", () => {
     }
   });
 
+  // M4: customers can write campaigns.agent_config_id directly (column grant, FK only), and a
+  // reassignment can leave a stale connection: another customer's ready agent or connection
+  // is never dialled through.
+  for (const [label, tableName] of [
+    ["agent", "agent_configs"],
+    ["connection", "telephony_connections"],
+  ] as const) {
+    test(`a campaign pointing at another customer's ${label} dials and claims nothing`, async () => {
+      const t = setup(2);
+      t.table(tableName)[0]!["organization_id"] = "org_b";
+      await dispatchDueCampaigns({ deps: t.deps });
+      assert.equal(t.requests.length, 0);
+      assert.equal(t.admission.requests.length, 0, "nothing admitted");
+      assert.equal(t.table("call_logs").length, 0, "nothing reserved");
+      assert.ok(
+        t.table("campaign_contacts").every((c) => c["status"] === "pending" && c["attempts"] === 0),
+      );
+    });
+  }
+
   test("each call uses the same agent mapping, marks itself outbound and carries the reviewed context", async () => {
     const t = setup(1);
     t.table("campaigns")[0]!["context"] = {
@@ -927,6 +951,31 @@ describe("campaign dispatch — platform rules and the reviewed context", () => 
       byNumber.get("+919876543299")!["campaign_instructions"]!,
       /free consultation/,
     );
+  });
+});
+
+describe("campaign dispatch — the database's do-not-call refusal at admission", () => {
+  test("that contact is marked opted out and the next one is still called", async () => {
+    const t = setup(2);
+    const admit = t.deps.admitCampaignCall;
+    t.deps.admitCampaignCall = async (req) =>
+      req.campaignContactId === "cc_1" ? { result: "refused", reason: "opted_out" } : admit(req);
+    await dispatchDueCampaigns({ deps: t.deps });
+    const first = t.table("campaign_contacts")[0]!;
+    assert.deepEqual(
+      [first["status"], first["attempts"], first["current_call_id"]],
+      ["opted_out", 0, null],
+    );
+    assert.deepEqual(t.dialed, ["+919876543202"]);
+  });
+
+  test("an admin pause stops the batch and gives the claim back", async () => {
+    const t = setup(2);
+    t.admission.refuse = "admin_paused";
+    await dispatchDueCampaigns({ deps: t.deps });
+    assert.equal(t.dialed.length, 0);
+    assert.equal(t.admission.requests.length, 1);
+    assert.equal(t.table("campaign_contacts")[0]!["status"], "pending");
   });
 });
 
@@ -1758,4 +1807,246 @@ describe("customer-selected outbound concurrency", () => {
     await dispatchDueCampaigns({ deps: t.deps });
     assert.equal(t.dialed.length, 0);
   });
+});
+
+describe("campaign dispatch — a closed customer is never dialled", () => {
+  const org = (t: ReturnType<typeof setup>) =>
+    t.table("organizations")[0] as Record<string, unknown>;
+  const untouched = (t: ReturnType<typeof setup>, id: string) => {
+    const cc = t.table("campaign_contacts").find((r) => r["id"] === id)!;
+    assert.deepEqual([cc["status"], cc["attempts"]], ["pending", 0], id);
+  };
+
+  for (const status of ["suspended", "cancelled", "archived"])
+    test(`${status} after admission, before the dial: nothing is sent, the contact is given back`, async () => {
+      const t = setup(3);
+      t.onBeforeClaim.fn = () => (org(t)["lifecycle_status"] = status);
+      await dispatchDueCampaigns({ deps: t.deps });
+      assert.deepEqual(t.dialed, []);
+      for (const id of ["cc_1", "cc_2", "cc_3"]) untouched(t, id);
+      assert.ok(t.table("call_logs").length > 0, "the closure landed after admission");
+      for (const call of t.table("call_logs"))
+        assert.deepEqual([call["status"], call["resolution_source"]], ["failed", "start_failure"]);
+    });
+
+  test("closed during the first dial: no further contact, though the campaign still reads running", async () => {
+    const t = setup(3);
+    t.onDial.fn = () => void (org(t)["lifecycle_status"] = "suspended");
+    await dispatchDueCampaigns({ deps: t.deps });
+    assert.equal(t.dialed.length, 1);
+    untouched(t, "cc_2");
+    untouched(t, "cc_3");
+  });
+
+  test("the customer status cannot be read: nothing is dialled", async () => {
+    const t = setup(2);
+    t.onBeforeClaim.fn = () => {
+      const client = t.deps.supabaseAdmin as unknown as { from: (table: string) => unknown };
+      const from = client.from.bind(client);
+      client.from = (table: string) => {
+        if (table === "organizations") throw new Error("db down");
+        return from(table);
+      };
+    };
+    await dispatchDueCampaigns({ deps: t.deps });
+    assert.deepEqual(t.dialed, []);
+  });
+});
+
+describe("campaign dispatch — the database authorizes every dial", () => {
+  for (const [name, answer] of [
+    ["refused", () => ({ data: { result: "refused", reason: "customer_closed" }, error: null })],
+    ["unreachable", () => ({ data: null, error: { message: "db down" } })],
+  ] as const)
+    test(`authorization ${name}: nothing is dialled and the contact is given back`, async () => {
+      const t = setup(2);
+      const client = t.deps.supabaseAdmin as unknown as {
+        rpc: (fn: string, args: unknown) => Promise<unknown>;
+      };
+      const rpc = client.rpc.bind(client);
+      client.rpc = async (fn, args) =>
+        fn === "authorize_outbound_dial" ? answer() : rpc(fn, args);
+      await dispatchDueCampaigns({ deps: t.deps });
+      assert.deepEqual(t.dialed, []);
+      for (const cc of t.table("campaign_contacts"))
+        assert.deepEqual([cc["status"], cc["attempts"]], ["pending", 0]);
+    });
+});
+
+// The real shared gate reads the database through the application's own client module.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@/integrations/supabase/client.server")
+      return {
+        url: `data:text/javascript,${encodeURIComponent(
+          "export const supabaseAdmin = new Proxy({}, { get(_, p) { return globalThis.__rehearsalAdmin[p]; } });",
+        )}`,
+        shortCircuit: true,
+      };
+    return nextResolve(specifier, context);
+  },
+});
+const { checkTelephonyAccess } = await import("./telephony-guard.server.ts");
+
+describe("a controlled two-contact campaign test, through the real shared gate", () => {
+  const PAIR = ["+919876543201", "+919876543202"];
+  const OUTSIDER = "+919876543203";
+  const saved = ["SARVAM_OUTBOUND_TEST_ALLOWLIST", "OUTBOUND_PILOT_RESTRICTION"] as const;
+  const prior = Object.fromEntries(saved.map((k) => [k, process.env[k]]));
+  before(() => {
+    process.env["SARVAM_OUTBOUND_TEST_ALLOWLIST"] = PAIR.join(",");
+    delete process.env["OUTBOUND_PILOT_RESTRICTION"];
+  });
+  after(() => {
+    for (const k of saved)
+      if (prior[k] === undefined) delete process.env[k];
+      else process.env[k] = prior[k];
+  });
+
+  /** The campaign with `contacts` people, behind the real checkTelephonyAccess. */
+  function rehearsal(contacts = 2) {
+    const t = setup(contacts);
+    const client = t.deps.supabaseAdmin as unknown as {
+      from: (table: string) => unknown;
+      rpc: (fn: string, args: unknown) => unknown;
+    };
+    t.db.tables["leads"] = [];
+    t.db.tables["phone_numbers"] = [];
+    t.table("phone_numbers").push({
+      id: "num_1",
+      organization_id: ORG,
+      status: "active",
+      provider: "sarvam",
+      e164: "+911111111111",
+      connection_id: "conn_1",
+      outbound_enabled: true,
+      inbound_enabled: false,
+      metadata: {},
+    });
+    (globalThis as { __rehearsalAdmin?: unknown }).__rehearsalAdmin = {
+      from: client.from.bind(client),
+      rpc: async (fn: string, args: unknown) =>
+        fn === "feature_locked" ? { data: false, error: null } : client.rpc(fn, args),
+    };
+    t.deps.checkTelephonyAccess = checkTelephonyAccess;
+    return t;
+  }
+  type Rehearsal = ReturnType<typeof rehearsal>;
+  const tick = (t: Rehearsal) => dispatchDueCampaigns({ deps: t.deps });
+  const people = (t: Rehearsal) =>
+    t.table("campaign_contacts").map((c) => [c["status"], c["attempts"]]);
+  /** Each open call ends unanswered, as finalization records it. */
+  async function unanswered(t: Rehearsal) {
+    const campaign = t.table("campaigns")[0] as never;
+    for (const call of t.table("call_logs").filter((c) => c["status"] === "initiated")) {
+      call["status"] = "no_answer";
+      const cc = t.table("campaign_contacts").find((c) => c["id"] === call["campaign_contact_id"])!;
+      await applyOutcomeToCampaignContact(
+        String(cc["id"]),
+        "no_answer",
+        Number(cc["attempts"]),
+        campaign,
+        null,
+        t.deps.supabaseAdmin,
+      );
+    }
+  }
+
+  test("exactly the two listed numbers are dialled, once each", async () => {
+    const t = rehearsal(3);
+    t.table("campaigns")[0]!["max_attempts"] = 1;
+    await tick(t);
+    await unanswered(t);
+    t.advance(3 * 3600_000);
+    await tick(t);
+    assert.deepEqual([...t.dialed].sort(), PAIR);
+    assert.ok(!t.dialed.includes(OUTSIDER));
+    assert.deepEqual(people(t)[2], ["pending", 0], "the unlisted contact is left as it was");
+    assert.equal(t.table("campaigns")[0]!["status"], "running");
+  });
+
+  test("with the pilot restriction off, nothing keeps other numbers out", async () => {
+    process.env["OUTBOUND_PILOT_RESTRICTION"] = "off";
+    try {
+      const t = rehearsal(3);
+      await tick(t);
+      assert.ok(t.dialed.includes(OUTSIDER));
+    } finally {
+      delete process.env["OUTBOUND_PILOT_RESTRICTION"];
+    }
+  });
+
+  test("a finished run consumes the campaign: it cannot be run again as it is", async () => {
+    const t = rehearsal();
+    t.table("campaigns")[0]!["max_attempts"] = 1;
+    await tick(t);
+    await unanswered(t);
+    await tick(t);
+    assert.equal(t.table("campaigns")[0]!["status"], "completed");
+  });
+
+  test("more than one attempt means more than two calls", async () => {
+    const t = rehearsal();
+    Object.assign(t.table("campaigns")[0]!, { max_attempts: 2, retry_statuses: ["no_answer"] });
+    await tick(t);
+    await unanswered(t);
+    // The retry delay passes (finalization stamps it with the real clock).
+    for (const cc of t.table("campaign_contacts")) {
+      assert.equal(cc["status"], "retry_scheduled");
+      cc["next_attempt_at"] = null;
+    }
+    await tick(t);
+    assert.equal(t.dialed.length, 4);
+  });
+
+  for (const [what, block] of [
+    [
+      "a pause on any of the customer's numbers",
+      (t: Rehearsal) =>
+        t.table("phone_numbers").push({
+          id: "num_2",
+          organization_id: ORG,
+          status: "active",
+          metadata: { admin_hold: { source: "pause" } },
+        }),
+    ],
+    [
+      "the final database check refusing",
+      (t: Rehearsal) => {
+        const rpc = t.deps.supabaseAdmin as unknown as { rpc: unknown };
+        const real = (rpc.rpc as (...a: unknown[]) => unknown).bind(t.deps.supabaseAdmin);
+        rpc.rpc = (fn: string, args: unknown) =>
+          fn === "authorize_outbound_dial"
+            ? Promise.resolve({ data: { result: "refused" }, error: null })
+            : real(fn, args);
+      },
+    ],
+  ] as const)
+    test(`${what}: nobody is dialled and both contacts stay as they were`, async () => {
+      const t = rehearsal();
+      block(t);
+      await tick(t);
+      assert.deepEqual(t.dialed, []);
+      assert.deepEqual(people(t), [
+        ["pending", 0],
+        ["pending", 0],
+      ]);
+      assert.equal(t.table("campaigns")[0]!["status"], "running");
+    });
+
+  for (const [what, block] of [
+    ["has opted out", (t: Rehearsal) => (t.table("contacts")[0]!["opted_out"] = true)],
+    [
+      "is a do-not-contact lead",
+      (t: Rehearsal) =>
+        t.table("leads").push({ organization_id: ORG, phone: PAIR[0], status: "do_not_contact" }),
+    ],
+  ] as const)
+    test(`one contact ${what}: only the other is dialled`, async () => {
+      const t = rehearsal();
+      block(t);
+      await tick(t);
+      assert.deepEqual(t.dialed, [PAIR[1]]);
+      assert.equal(people(t)[0]![0], "opted_out");
+    });
 });

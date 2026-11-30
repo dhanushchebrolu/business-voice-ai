@@ -1,5 +1,9 @@
 # Pre-deployment readiness audit
 
+> **Do not run any deploy, rollback or database command from this file.** It predates the current
+> safety protections: Worker versions and rollback targets named here lack them, and some switch
+> campaign dispatch on. Current procedure: `production-deployment-runbook.md` (rollback: step 15).
+
 Branch `feature/automated-voice-provisioning` at `4b4e3548342a3805bb706c1df599b3af7744f4c8`, audited
 2026-11-27. Audit and documentation only: nothing was deployed, migrated, called, bought or changed in
 production, Sarvam or Vobiz. **No production system was queried.** Statements about production state

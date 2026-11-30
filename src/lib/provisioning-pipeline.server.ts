@@ -11,6 +11,13 @@ import {
   type UniversalAgentConfig,
 } from "./universal-agent-config.ts";
 import { CLOSED_LIFECYCLES, type FailureCode, type JobStepKey } from "./voice-provisioning-job.ts";
+import {
+  answerBlocker,
+  resumeGuarded,
+  ResumeRevoked,
+  revokeIfNotAllowed,
+} from "./sarvam-resume-guard.server.ts";
+import { holdOf } from "./number-line-state.ts";
 import { DEFAULT_MASTER_AGENT_APP_ID } from "./sarvam-agent-tools-spec.ts";
 import type { EnsureAgentContext, EnsureAgentOutcome } from "./sarvam-agent-provisioner.server.ts";
 import { acquireDeploymentLock, type DeploymentLock } from "./sarvam-deployment-lock.server.ts";
@@ -310,11 +317,27 @@ export async function runProvisioningPipeline(
   options: { unattended?: boolean } = {},
 ): Promise<PipelineResult> {
   const holding: { lock?: DeploymentLock } = {};
+  let result: PipelineResult;
   try {
-    return await pipelineSteps(admin, organizationId, holding, depsIn, onStep, options);
-  } finally {
-    await holding.lock?.release();
+    result = await pipelineSteps(admin, organizationId, holding, depsIn, onStep, options);
+  } catch (err) {
+    await holding.lock?.release().catch(() => undefined);
+    throw err;
   }
+  try {
+    await holding.lock?.release();
+  } catch (err) {
+    if (!(err instanceof ResumeRevoked)) throw err;
+    // A pause or closure arrived as the lock was let go: it overrides what the job reported.
+    const revoked: PipelineResult = {
+      ...result,
+      state: "manual_action_required",
+      note: `Step ${result.step}: ${err.message}`,
+    };
+    delete revoked.failure;
+    return revoked;
+  }
+  return result;
 }
 
 async function pipelineSteps(
@@ -440,7 +463,7 @@ async function pipelineSteps(
   const { data: numbers, error: numbersError } = await admin
     .from("phone_numbers")
     .select(
-      "id, e164, status, provider, organization_id, connection_id, agent_config_id, provider_deployment_id, inbound_enabled, sarvam_number_confirmed_at, verified_deployment_id, verified_sarvam_app_id, verified_sarvam_app_version",
+      "id, e164, status, provider, organization_id, connection_id, agent_config_id, provider_deployment_id, inbound_enabled, sarvam_number_confirmed_at, verified_deployment_id, verified_sarvam_app_id, verified_sarvam_app_version, metadata",
     )
     .eq("organization_id", organizationId)
     .neq("status", "released")
@@ -471,6 +494,13 @@ async function pipelineSteps(
       code: "NUMBER_UNUSABLE",
       retryable: false,
     });
+  // An admin paused this line: the job creates, resumes and activates nothing until they act.
+  if (!wentLive && holdOf(number.metadata))
+    return done(
+      2,
+      "manual_action_required",
+      `number ${number.e164} is on an admin pause; nothing was changed. Resume it or remove the hold, then retry.`,
+    );
 
   const { data: connection, error: connError } = await admin
     .from("telephony_connections")
@@ -694,6 +724,8 @@ async function pipelineSteps(
         created.outcome !== "adopted" && created.outcome !== "already_recorded";
     } catch (err) {
       const message = (err as Error).message;
+      // Paused, or not confirmed paused, because of a pause or closure: for a person.
+      if (err instanceof ResumeRevoked) return done(7, "manual_action_required", message);
       // Sarvam refused outright (bad input, unknown number or connection) or
       // the number is already routed elsewhere: retrying cannot help, an admin
       // must act in Sarvam. Timeouts, 5xx and 429 may have succeeded, so a
@@ -962,11 +994,37 @@ async function pipelineSteps(
     }
   };
   if (!(await mayChange())) return leftAlone(10);
-  if (deployment.status !== "active") {
+  // The customer may have been closed, or a number it routes taken away, since step 1.
+  const blocked = await answerBlocker(admin, {
+    organizationId,
+    deploymentId,
+    phoneNumbers: deployment.phoneNumbers,
+  });
+  if (blocked) {
+    await repause();
+    return done(
+      10,
+      "failed",
+      `deployment ${deploymentId} was not resumed and the number was not activated: ${blocked}.`,
+      verifiedAt,
+    );
+  }
+  const line = {
+    organizationId,
+    deploymentId,
+    phoneNumbers: deployment.phoneNumbers,
+    adapter: { setDeploymentStatus: deps.setDeploymentStatus, getDeployment: deps.getDeployment },
+  };
+  {
     try {
-      stateChangedByUs = true;
-      await deps.setDeploymentStatus(deploymentId, "resume");
+      await resumeGuarded(admin, holding.lock!, line, async () => {
+        if (deployment.status === "active") return;
+        stateChangedByUs = true;
+        await deps.setDeploymentStatus(deploymentId!, "resume");
+      });
     } catch (err) {
+      if (err instanceof ResumeRevoked)
+        return done(10, "manual_action_required", err.message, verifiedAt);
       await repause();
       return done(
         10,
@@ -989,6 +1047,14 @@ async function pipelineSteps(
     return done(10, "verification_failed", failNote(finalChecks), verifiedAt);
   }
 
+  // Once more just before the number is recorded active: Sarvam was asked things meanwhile.
+  try {
+    await revokeIfNotAllowed(admin, line);
+  } catch (err) {
+    if (err instanceof ResumeRevoked)
+      return done(10, "manual_action_required", err.message, verifiedAt);
+    throw err;
+  }
   const { data: activated, error } = await admin
     .from("phone_numbers")
     .update({ status: "active", inbound_enabled: true })

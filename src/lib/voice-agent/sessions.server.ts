@@ -25,7 +25,10 @@ import { bookingNeedsPayment, paymentAmountMinorUnits } from "../payments/paymen
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { normalizeInboundNumber } from "./phone.ts";
-import { outboundEmergencyStopActive } from "../outbound-eligibility.server.ts";
+import {
+  outboundEmergencyStopActive,
+  authorizeOutboundDial,
+} from "../outbound-eligibility.server.ts";
 import {
   DEFAULT_MAX_CALL_SECONDS,
   MAX_CALL_SECONDS_CEILING,
@@ -1487,6 +1490,19 @@ export async function claimOutboundCall(
       .eq("id", call.id)
       .eq("status", "initiated");
     return { ok: false, reason: "outbound_paused" };
+  }
+  // The database authorizes the dial (once), serialized with a closure of the customer.
+  if (!(await authorizeOutboundDial(deps.db as never, call.id))) {
+    await deps.db
+      .from("call_logs")
+      .update({
+        status: "failed",
+        failure_reason: "not_authorized_at_dial",
+        ended_at: new Date(nowMs).toISOString(),
+      })
+      .eq("id", call.id)
+      .eq("status", "initiated");
+    return { ok: false, reason: "not_entitled" };
   }
   const { data: won } = await deps.db
     .from("call_logs")

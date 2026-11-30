@@ -406,7 +406,10 @@ async function crowd(n: number, changed: (i: number) => boolean, confirmationsEa
   );
   current.set(db, marks);
   rows.forEach((r, i) => {
-    r["diagnostics"] = { seenChange: changed(i) ? "old" : marks.get(String(r["organization_id"])) };
+    r["diagnostics"] = {
+      authorized: true,
+      seenChange: changed(i) ? "old" : marks.get(String(r["organization_id"])),
+    };
   });
   return db;
 }
@@ -429,7 +432,10 @@ async function cycle(
       claimed.push(i.organizationId);
       if (how === "ok") {
         const row = jobs(db).find((j) => j["organization_id"] === i.organizationId)!;
-        row["diagnostics"] = { seenChange: current.get(db)!.get(i.organizationId) };
+        row["diagnostics"] = {
+          authorized: true,
+          seenChange: current.get(db)!.get(i.organizationId),
+        };
       }
       return { runId: "x", claimed: true, status: "waiting", result: null };
     },
@@ -495,6 +501,7 @@ describe("sweep fairness beyond any page", () => {
         trigger: "setup_fee",
         status: "pending",
         next_attempt_at: "2026-11-27T09:00:00.000Z",
+        diagnostics: { authorized: true },
       });
     assert.ok((await cycle(db, 0)).claimed.includes("org_00000"));
   });

@@ -56,6 +56,9 @@ function makeFakeSupabase(script: Record<string, Partial<Record<OpType, QueryRes
       maybeSingle() {
         return builder;
       },
+      neq() {
+        return builder;
+      },
       then(resolve: (r: QueryResult) => void, reject: (e: unknown) => void): Promise<void> {
         calls.push({ table, type, payload });
         return Promise.resolve(nextResult(table, type)).then(resolve as never, reject);
@@ -86,10 +89,24 @@ function makeFakeSupabase(script: Record<string, Partial<Record<OpType, QueryRes
     return builder;
   }
 
+  /** The answering guard's reads: an open customer that holds every number, outside the script. */
+  function fixed(data: unknown) {
+    const builder = {
+      eq: () => builder,
+      neq: () => builder,
+      maybeSingle: () => builder,
+      then: (resolve: (r: QueryResult) => void) => resolve({ data, error: null }),
+    };
+    return builder;
+  }
+
   const client = {
     from(table: string) {
       return {
         select(columns?: string) {
+          if (table === "organizations") return fixed({ lifecycle_status: "active" });
+          if (columns === "id, organization_id, status, metadata")
+            return fixed([{ organization_id: "org_1", status: "provisioning" }]);
           return columns === "metadata, updated_at" ? lockBuilder() : makeBuilder(table, "select");
         },
         update(payload: unknown) {
@@ -475,6 +492,42 @@ describe("createInboundDeploymentForNumbers — never a duplicate deployment", (
     );
   });
 
+  // M4: the number moved to another customer, or a concurrent attempt recorded its own
+  // deployment, between the read and the write. The write matches nothing and says so;
+  // it never lands on the other customer's row or over the other deployment.
+  test("a number reassigned or recorded by a concurrent attempt meanwhile: refused, not recorded", async () => {
+    const { client, calls } = makeFakeSupabase({
+      phone_numbers: {
+        select: [{ data: [NUMBER_ROW], error: null }],
+        update: [{ data: [], error: null }],
+      },
+      telephony_connections: { select: [{ data: CONNECTION_ROW, error: null }] },
+      agent_configs: { select: [{ data: AGENT_CONFIG_ROW, error: null }] },
+    });
+    const listed = {
+      method: "GET",
+      suffix: "/deployments",
+      status: 200,
+      body: {
+        items: [
+          {
+            deployment_id: "dep_lost",
+            app_id: "app_1",
+            app_version: 3,
+            phone_numbers: ["+911111111111"],
+          },
+        ],
+      },
+    };
+    const { error, requests } = await withRoutedFetch([listed], () =>
+      createInboundDeploymentForNumbers(client, { phoneNumberIds: ["num_1"], name: "x" }),
+    );
+    assert.match(error?.message ?? "", /reassigned or another change recorded a deployment/);
+    assert.ok(!requests.some((r) => r.method === "POST"), "no deployment created");
+    const writes = calls.filter((c) => c.table === "phone_numbers" && c.type === "update");
+    assert.equal(writes.length, 1, "one conditional write, never retried unconditionally");
+  });
+
   test("a number Sarvam routes to a different agent is a conflict: nothing created, nothing recorded", async () => {
     const { client, calls } = makeFakeSupabase({
       phone_numbers: { select: [{ data: [NUMBER_ROW], error: null }] },
@@ -596,6 +649,7 @@ describe("syncAgentDeployments", () => {
             app_id: "app_1",
             app_version: 3,
             status: "active",
+            connection_configs: [{ connection_id: "c", agent_phone_number: "+911111111111" }],
             webhook_config: { url: "https://clickai.example/x" },
           },
         },
@@ -638,7 +692,13 @@ describe("syncAgentDeployments", () => {
           method: "GET",
           suffix: "/deployments/dep_1",
           status: 200,
-          body: { deployment_id: "dep_1", app_id: "app_1", app_version: 3, status: "active" },
+          body: {
+            deployment_id: "dep_1",
+            app_id: "app_1",
+            app_version: 3,
+            status: "active",
+            connection_configs: [{ connection_id: "c", agent_phone_number: "+911111111111" }],
+          },
         },
         {
           method: "PUT",

@@ -1,3 +1,4 @@
+import { assertNotProtected } from "./protected-customers.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { registeredAgent } from "./agent-roles.ts";
 import type { Database } from "@/integrations/supabase/types";
@@ -89,6 +90,7 @@ export async function placeSarvamCallForOrganization(
   },
   gates: OutboundGates = DEFAULT_GATES,
 ): Promise<SendInstantOutboundCallResult> {
+  assertNotProtected(params.orgId, "an outbound call");
   const gate = await gates.checkTelephonyAccess(params.orgId, params.phoneNumberId, "outbound");
   if (!gate.allowed || !gate.phoneNumber)
     throw new Error(gate.reason ?? "Outbound calling is not available.");

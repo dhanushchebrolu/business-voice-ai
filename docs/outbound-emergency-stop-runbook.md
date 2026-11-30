@@ -14,6 +14,34 @@ Use layer 1 first: it is one SQL file and needs no deploy. Add layer 2 if the
 database cannot be reached or the stop must survive a schema rollback (the
 rollback deletes the setting row; a missing row means **not stopped**).
 
+After migration `20261205100000`, `authorize_outbound_dial` also reads the database stop just before
+each provider request.
+
+**Campaigns that Sarvam paces itself** (created in the Sarvam console) are paused by the scheduled
+job `sweep.sarvam_campaign_stop`: while either layer is on, once a minute, it asks Sarvam to pause
+every campaign in ClickAI's Sarvam workspace that is not shown paused or ended, and reads each one
+back. One started or resumed meanwhile is paused again on the next run. Lifting the stop resumes
+nothing.
+
+- Check it in the Worker logs: the `jobs:tick` line counts the job as succeeded or failed. It fails,
+  and the queue raises `jobs:alert` after its retries, when Sarvam is not connected, the campaign
+  list cannot be read in full, or a campaign is not confirmed paused (the job error names it). Pause
+  those in the Sarvam console at once.
+- It runs only on the full release Worker with the scheduler on: **not** with
+  `JOBS_SCHEDULER_ENABLED=false`, and not in safe mode (S1) or the stub (S0). There, pause them in
+  the Sarvam console.
+- It takes up to a minute to start, cannot end calls in progress, and cannot stop calls Sarvam places
+  before the next run.
+
+**During a release,** between the Worker upload and its deploy (`production-deployment-runbook.md`,
+steps 6 to 8), use layer 1 only: `wrangler secret put` builds on the latest uploaded version and may
+deploy it before its migrations. Removing or adding layer 2 is never a reason to deploy or roll back a
+version.
+
+**To stop more than outbound calls** (campaigns, provisioning, number activation, every admin and
+customer action), deploy a fallback version: `production-deployment-runbook.md`, step 15. Never use
+layer 2 while a fallback is deployed: the secret change would put the release back.
+
 Campaign dispatch has its own switch: it runs only when
 `CAMPAIGN_DISPATCH_ENABLED=true`. Leaving that unset keeps every campaign idle
 regardless of the stops. In production it was switched off on 2026-11-27

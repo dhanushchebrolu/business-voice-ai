@@ -86,8 +86,9 @@ export interface TelephonyGateResult {
  * Full pre-call authorization check. Reuses the existing `feature_locked()`
  * resolver (customer lock -> explicit feature lock -> entitlement ->
  * payment enforcement -> platform default) for everything account-level,
- * and only adds the two checks that are specific to telephony: the number's
- * own provisioning status and its inbound/outbound flags.
+ * and only adds the checks that are specific to telephony: the number's own
+ * provisioning status and inbound/outbound flags and, for outbound calls, an
+ * admin pause on any of the customer's numbers (unreadable counts as paused).
  */
 export async function checkTelephonyAccess(
   orgId: string,
@@ -135,6 +136,18 @@ export async function checkTelephonyAccess(
       reason: "Outbound calling is disabled on this number.",
       phoneNumber: number,
     };
+  if (direction === "outbound") {
+    // Loaded here: this file is part of the Worker's entry, where a static import would turn that
+    // module's string constants into entry exports and the Worker would not start.
+    const { OUTBOUND_ADMIN_PAUSED_MESSAGE, pausesOutbound } =
+      await import("./number-line-state.ts");
+    const { data: lines, error } = await supabaseAdmin
+      .from("phone_numbers")
+      .select("status, metadata")
+      .eq("organization_id", orgId);
+    if (error || !lines || lines.some(pausesOutbound))
+      return { allowed: false, reason: OUTBOUND_ADMIN_PAUSED_MESSAGE, phoneNumber: number };
+  }
 
   return { allowed: true, reason: null, phoneNumber: number };
 }

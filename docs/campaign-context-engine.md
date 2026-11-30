@@ -25,7 +25,7 @@
 5. **No structured context**: free-text objective/instructions only, editable after review through direct column grants; no review step.
 6. **No eligibility preview** (excluded contacts and reasons) before launch.
 7. **Reporting**: no outcome breakdown, spend or budget.
-8. Experimental `sarvam_campaign` mode: off by default, known gap (no per-contact results) — unchanged.
+8. Experimental `sarvam_campaign` mode: **disabled**; ClickAI refuses every start and resume (`number-and-customer-safety.md`).
 
 ## 3. Plan (reuse first)
 

@@ -1,6 +1,8 @@
 # Automated Voice AI provisioning ("Activate Number")
 
-Branch `feature/automated-voice-provisioning` (off `main` 3b8513e). **Not merged, not deployed, migration not applied to production.**
+Released from `feature/provisioning-phase4-master-agent` as `production-deployment-runbook.md` describes
+(`20261203090000` and an earlier build are live per notes; the rest is **not merged, not deployed and not
+applied to production**).
 
 ## What it does
 
@@ -36,8 +38,8 @@ trigger `customer_activate`) through the existing idempotent pipeline
 - A customer with no receptionist record is sent back to the wizard.
 - Two migrations because the build that is live today saves the wizard with direct inserts:
   `20261205090000` (the function) does not affect it; `20261206090000` (the trigger) would refuse its
-  retry after a failed save, so apply it only after this code is live and remove it before rolling the
-  code back. See `production-migration-checklist.md` and `production-deployment-runbook.md`.
+  retry after a failed save, so apply it only after this code is live; it is the one migration that may
+  be rolled back while this code is live. See `production-migration-checklist.md` and `production-deployment-runbook.md`.
 
 "Complete" (`businessSetupProblems`): a business profile and receptionist, a category, a business
 name, and the data every switched-on capability needs. Voice and languages and the number are the
