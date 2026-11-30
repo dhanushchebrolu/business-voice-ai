@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import "@/styles.css";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { RazorpayCard } from "@/components/integrations/RazorpayCard";
 import { Route as PaymentsRoute } from "@/routes/app.payments";
 import {
@@ -52,10 +53,12 @@ function Harness() {
         <RazorpayCard
           businessId={BUSINESS_ID}
           businessName="Smile Dental (fake)"
-          oauthConfigured={false}
+          oauthModes={{ test: true, live: true }}
           connections={(connections ?? []) as never}
           connectingOAuth={false}
-          onConnectOAuth={() => undefined}
+          onConnectOAuth={(mode, confirmLive) =>
+            toast.info(`Harness: would start ${mode} OAuth (confirmLive=${confirmLive})`)
+          }
           verifyingId={null}
           onVerify={() => void verifyRazorpayConnection().then(refresh)}
           reconnectingId={null}

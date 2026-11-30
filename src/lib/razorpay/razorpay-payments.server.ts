@@ -18,21 +18,11 @@
  * does not (Orders require a separate Checkout.js frontend integration to
  * actually collect payment).
  *
- * What is NOT verified in this session (no network egress to razorpay.com
- * — see razorpay-config.server.ts's own doc comment for the identical
- * constraint on the OAuth endpoints): the exact "on behalf of a connected/
- * OAuth sub-merchant account" mechanism. This module's best-effort,
- * training-data-informed design is Bearer-token auth (using
- * getValidRazorpayAccessToken() from razorpay-connection.server.ts) plus an
- * `X-Razorpay-Account: <connected_account_id>` header — Razorpay's
- * documented general pattern for a Partner acting "on behalf of" a
- * connected account. BOTH the base URL and the account-header NAME are
- * environment-configurable (RAZORPAY_PAYMENTS_API_BASE_URL,
- * RAZORPAY_ACCOUNT_HEADER_NAME) with the verified-in-repo/best-effort
- * values only as DEFAULTS, never a forced hardcode — so this can be
- * corrected without a redesign once real credentials and live Razorpay
- * Partner OAuth documentation are available. THIS MUST BE VERIFIED AGAINST
- * LIVE RAZORPAY DOCUMENTATION BEFORE PRODUCTION USE.
+ * Authentication (razorpay.com/docs/api/authentication and the Partner
+ * OAuth docs): an API-key connection uses Basic key_id:key_secret; an OAuth
+ * connection uses only "Authorization: Bearer <access_token>". The token is
+ * already scoped to the one merchant that authorized it, so no account
+ * header is sent. RAZORPAY_PAYMENTS_API_BASE_URL only overrides the host.
  *
  * `fetchImpl` is always injectable (defaults to global fetch), matching
  * every other Razorpay/Google/Meta client module in this codebase — tests
@@ -40,15 +30,10 @@
  */
 
 const DEFAULT_API_BASE_URL = "https://api.razorpay.com/v1";
-const DEFAULT_ACCOUNT_HEADER_NAME = "X-Razorpay-Account";
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 function resolveApiBaseUrl(): string {
   return process.env["RAZORPAY_PAYMENTS_API_BASE_URL"] || DEFAULT_API_BASE_URL;
-}
-
-function resolveAccountHeaderName(): string {
-  return process.env["RAZORPAY_ACCOUNT_HEADER_NAME"] || DEFAULT_ACCOUNT_HEADER_NAME;
 }
 
 export class RazorpayPaymentsApiError extends Error {
@@ -63,8 +48,7 @@ export class RazorpayPaymentsApiError extends Error {
 
 /**
  * How a request authenticates as one connected merchant: Basic key-id/secret
- * for an API-key connection, or Bearer token (plus the on-behalf-of account
- * header) for an OAuth one. Built only by razorpay-connection.server.ts's
+ * for an API-key connection, or a Bearer token for an OAuth one. Built only by razorpay-connection.server.ts's
  * getRazorpayApiAuth(), which checks tenant and mode first.
  */
 export interface RazorpayApiAuth {
@@ -75,13 +59,8 @@ export function basicApiAuth(keyId: string, keySecret: string): RazorpayApiAuth 
   return { headers: { Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}` } };
 }
 
-export function bearerApiAuth(accessToken: string, razorpayAccountId: string): RazorpayApiAuth {
-  return {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      [resolveAccountHeaderName()]: razorpayAccountId,
-    },
-  };
+export function bearerApiAuth(accessToken: string): RazorpayApiAuth {
+  return { headers: { Authorization: `Bearer ${accessToken}` } };
 }
 
 export interface CreatePaymentLinkInput {

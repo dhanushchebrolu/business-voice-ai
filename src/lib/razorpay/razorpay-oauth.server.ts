@@ -1,20 +1,21 @@
 /**
- * Razorpay OAuth-for-Partners mechanics: the authorization URL, the
- * authorization-code exchange, refresh-token renewal, and (optionally)
- * reading back merchant/account details. Deliberately separate from any
- * future payments-data API client — this file knows nothing about
- * payments/orders/refunds, only about obtaining and renewing an access
- * token for a connected merchant account.
+ * Razorpay OAuth (Technology Partner) mechanics, as documented at
+ * razorpay.com/docs/partners/technology-partners/onboard-businesses/integrate-oauth/:
+ *   - authorize: browser to https://auth.razorpay.com/authorize with
+ *     client_id, response_type=code, redirect_uri, scope, state;
+ *   - token: POST https://auth.razorpay.com/token, JSON body. The code grant
+ *     sends client_id, client_secret, grant_type=authorization_code,
+ *     redirect_uri, code and `mode` (test|live; Razorpay's default is live,
+ *     so ClickAI always sends it). The refresh grant sends client_id,
+ *     client_secret, grant_type=refresh_token, refresh_token; Razorpay
+ *     rotates the refresh token and the old one stops working immediately;
+ *   - revoke: POST https://auth.razorpay.com/revoke with client_id,
+ *     client_secret, token_type_hint and token.
+ * The response carries access_token (about 90 days), refresh_token (180 days),
+ * expires_in, public_token and razorpay_account_id.
  *
- * Every endpoint this module calls is read from RazorpayConfig (i.e. from
- * environment configuration), never hardcoded — see
- * razorpay-config.server.ts's module doc comment for why: this session
- * has no network egress to razorpay.com and cannot independently confirm
- * Razorpay's current OAuth endpoint URLs or response shape against live
- * documentation. The token-exchange/refresh response parsing below only
- * assumes an OAuth2-standard shape (access_token/refresh_token/expires_in)
- * plus an optional, defensively-read account identifier field —
- * nothing Razorpay-specific is assumed beyond that.
+ * Nothing here knows about payments; razorpay-payments.server.ts uses the
+ * access token as a plain Bearer token.
  *
  * `fetchImpl` is always injectable (defaults to global fetch), matching
  * google-oauth.server.ts's / meta-client.server.ts's convention — tests
@@ -74,7 +75,8 @@ export function buildAuthorizationUrl(config: RazorpayConfig, state: string): st
 }
 
 interface OAuthErrorBody {
-  error?: string;
+  /** OAuth2 style ("invalid_grant"), or Razorpay's API style ({ code, description }). */
+  error?: string | { code?: string; description?: string };
   error_description?: string;
 }
 
@@ -82,8 +84,10 @@ function mapTokenErrorResponse(
   status: number,
   parsed: OAuthErrorBody | undefined,
 ): RazorpayOAuthError {
-  const code = parsed?.error;
-  const description = parsed?.error_description;
+  const error = parsed?.error;
+  const code = typeof error === "string" ? error : error?.code;
+  const description =
+    parsed?.error_description ?? (typeof error === "object" ? error?.description : undefined);
   if (code === "invalid_grant") {
     return new RazorpayOAuthError(
       "This Razorpay authorization is no longer valid — it may have expired, already been used, or been revoked.",
@@ -142,8 +146,8 @@ async function postToTokenEndpoint(
   try {
     res = await fetchImpl(config.oauthTokenUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams(body).toString(),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
   } catch (err) {
@@ -191,11 +195,12 @@ export async function exchangeAuthorizationCode(
   const result = await postToTokenEndpoint(
     config,
     {
-      code,
       client_id: config.clientId,
       client_secret: config.clientSecret,
-      redirect_uri: config.redirectUri,
       grant_type: "authorization_code",
+      redirect_uri: config.redirectUri,
+      code,
+      mode: config.mode,
     },
     fetchImpl,
   );
@@ -216,10 +221,10 @@ export async function refreshAccessToken(
   const result = await postToTokenEndpoint(
     config,
     {
-      refresh_token: refreshToken,
       client_id: config.clientId,
       client_secret: config.clientSecret,
       grant_type: "refresh_token",
+      refresh_token: refreshToken,
     },
     fetchImpl,
   );
@@ -229,6 +234,43 @@ export async function refreshAccessToken(
     expiresInSeconds: result.expires_in,
     accountId: result.accountId,
   };
+}
+
+/**
+ * Revokes one token at Razorpay. Throws RazorpayOAuthError on failure; the
+ * caller decides whether that matters (disconnect clears local credentials
+ * either way).
+ */
+export async function revokeToken(
+  config: RazorpayConfig,
+  token: string,
+  tokenTypeHint: "access_token" | "refresh_token",
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetchImpl(config.oauthRevokeUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        token_type_hint: tokenTypeHint,
+        token,
+      }),
+      signal: controller.signal,
+    });
+  } catch {
+    throw new RazorpayOAuthError("Could not reach Razorpay to revoke access.", 503, true);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) {
+    const parsed = (await res.json().catch(() => undefined)) as OAuthErrorBody | undefined;
+    throw mapTokenErrorResponse(res.status, parsed);
+  }
 }
 
 /**

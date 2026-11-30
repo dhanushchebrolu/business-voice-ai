@@ -109,6 +109,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
         {
           organizationId: this.ctx.organizationId,
           businessId: this.ctx.businessId,
+          mode: this.ctx.mode,
           code: authorizationCode,
         },
         this.ctx.fetchImpl,
@@ -127,10 +128,11 @@ export class RazorpayPaymentProvider implements PaymentProvider {
 
   async disconnect(): Promise<void> {
     const connectionId = this.requireConnectionId();
-    await disconnectRazorpayConnection(this.ctx.supabaseAdmin, {
-      organizationId: this.ctx.organizationId,
-      connectionId,
-    }).catch((err: unknown) => {
+    await disconnectRazorpayConnection(
+      this.ctx.supabaseAdmin,
+      { organizationId: this.ctx.organizationId, connectionId },
+      this.ctx.fetchImpl,
+    ).catch((err: unknown) => {
       if (err instanceof RazorpayConnectionError) {
         throw new PaymentProviderError(mapConnectionErrorCode(err.code), err.message);
       }
@@ -192,7 +194,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
    */
   async getMerchantDetails(): Promise<MerchantDetails> {
     const connectionId = this.requireConnectionId();
-    const config = resolveRazorpayConfig();
+    const config = resolveRazorpayConfig(this.ctx.mode);
 
     if (config) {
       const accessToken = await this.getValidAccessTokenInternal(connectionId);

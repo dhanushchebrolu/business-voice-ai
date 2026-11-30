@@ -10,7 +10,7 @@ import {
   verifyApiAccess,
 } from "./razorpay-payments.server.ts";
 
-const ENV_VARS = ["RAZORPAY_PAYMENTS_API_BASE_URL", "RAZORPAY_ACCOUNT_HEADER_NAME"] as const;
+const ENV_VARS = ["RAZORPAY_PAYMENTS_API_BASE_URL"] as const;
 const originalValues: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ describe("createPaymentLink", () => {
       },
     );
     const result = await createPaymentLink(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
+      bearerApiAuth("access-token-xyz"),
       BASE_INPUT,
       fetchImpl,
     );
@@ -107,17 +107,13 @@ describe("createPaymentLink", () => {
         capturedInit = init as RequestInit;
       },
     );
-    await createPaymentLink(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
-      BASE_INPUT,
-      fetchImpl,
-    );
+    await createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl);
     const headers = capturedInit!.headers as Record<string, string>;
     assert.equal(headers["Authorization"], "Bearer access-token-xyz");
     assert.doesNotMatch(headers["Authorization"]!, /Basic/);
   });
 
-  test("sends the connected account id under the configurable on-behalf-of header (default X-Razorpay-Account)", async () => {
+  test("an OAuth call sends only the Bearer token: no undocumented account header", async () => {
     let capturedInit: RequestInit | undefined;
     const fetchImpl = fakeFetch(
       {
@@ -128,35 +124,11 @@ describe("createPaymentLink", () => {
         capturedInit = init as RequestInit;
       },
     );
-    await createPaymentLink(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
-      BASE_INPUT,
-      fetchImpl,
-    );
-    const headers = capturedInit!.headers as Record<string, string>;
-    assert.equal(headers["X-Razorpay-Account"], "acc_connected_123");
-  });
-
-  test("respects RAZORPAY_ACCOUNT_HEADER_NAME override", async () => {
-    process.env["RAZORPAY_ACCOUNT_HEADER_NAME"] = "X-Custom-Account-Header";
-    let capturedInit: RequestInit | undefined;
-    const fetchImpl = fakeFetch(
-      {
-        status: 200,
-        body: { id: "plink_abc", short_url: "https://rzp.io/i/abc", status: "created" },
-      },
-      (_input, init) => {
-        capturedInit = init as RequestInit;
-      },
-    );
-    await createPaymentLink(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
-      BASE_INPUT,
-      fetchImpl,
-    );
-    const headers = capturedInit!.headers as Record<string, string>;
-    assert.equal(headers["X-Custom-Account-Header"], "acc_connected_123");
-    assert.equal(headers["X-Razorpay-Account"], undefined);
+    await createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl);
+    assert.deepEqual(capturedInit!.headers, {
+      Authorization: "Bearer access-token-xyz",
+      "Content-Type": "application/json",
+    });
   });
 
   test("respects RAZORPAY_PAYMENTS_API_BASE_URL override, defaulting to the already-verified-in-repo api.razorpay.com/v1", async () => {
@@ -170,27 +142,18 @@ describe("createPaymentLink", () => {
         capturedUrl = String(input);
       },
     );
-    await createPaymentLink(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
-      BASE_INPUT,
-      fetchImpl,
-    );
+    await createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl);
     assert.equal(capturedUrl, "https://api.razorpay.com/v1/payment_links");
 
     process.env["RAZORPAY_PAYMENTS_API_BASE_URL"] = "https://sandbox.example-razorpay.test/v1";
-    await createPaymentLink(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
-      BASE_INPUT,
-      fetchImpl,
-    );
+    await createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl);
     assert.equal(capturedUrl, "https://sandbox.example-razorpay.test/v1/payment_links");
   });
 
   test("maps a 401 to a non-retryable unauthorized error", async () => {
     const fetchImpl = fakeFetch({ status: 401, body: { error: { description: "invalid token" } } });
     await assert.rejects(
-      () =>
-        createPaymentLink(bearerApiAuth("bad-token", "acc_connected_123"), BASE_INPUT, fetchImpl),
+      () => createPaymentLink(bearerApiAuth("bad-token"), BASE_INPUT, fetchImpl),
       (err: unknown) => {
         assert.ok(err instanceof RazorpayPaymentsApiError);
         assert.equal(err.status, 401);
@@ -203,12 +166,7 @@ describe("createPaymentLink", () => {
   test("maps a 429 to a retryable rate-limit error", async () => {
     const fetchImpl = fakeFetch({ status: 429, body: {} });
     await assert.rejects(
-      () =>
-        createPaymentLink(
-          bearerApiAuth("access-token-xyz", "acc_connected_123"),
-          BASE_INPUT,
-          fetchImpl,
-        ),
+      () => createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl),
       (err: unknown) => {
         assert.ok(err instanceof RazorpayPaymentsApiError);
         assert.equal(err.status, 429);
@@ -221,12 +179,7 @@ describe("createPaymentLink", () => {
   test("maps a 5xx to a retryable temporarily-unavailable error", async () => {
     const fetchImpl = fakeFetch({ status: 503, body: {} });
     await assert.rejects(
-      () =>
-        createPaymentLink(
-          bearerApiAuth("access-token-xyz", "acc_connected_123"),
-          BASE_INPUT,
-          fetchImpl,
-        ),
+      () => createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl),
       (err: unknown) => {
         assert.ok(err instanceof RazorpayPaymentsApiError);
         assert.equal(err.retryable, true);
@@ -238,12 +191,7 @@ describe("createPaymentLink", () => {
   test("throws (never fabricates a link) when the response is missing required fields", async () => {
     const fetchImpl = fakeFetch({ status: 200, body: { status: "created" } });
     await assert.rejects(
-      () =>
-        createPaymentLink(
-          bearerApiAuth("access-token-xyz", "acc_connected_123"),
-          BASE_INPUT,
-          fetchImpl,
-        ),
+      () => createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, fetchImpl),
       RazorpayPaymentsApiError,
     );
   });
@@ -253,12 +201,7 @@ describe("createPaymentLink", () => {
       throw new TypeError("fetch failed");
     }) as unknown as typeof fetch;
     await assert.rejects(
-      () =>
-        createPaymentLink(
-          bearerApiAuth("access-token-xyz", "acc_connected_123"),
-          BASE_INPUT,
-          throwingFetch,
-        ),
+      () => createPaymentLink(bearerApiAuth("access-token-xyz"), BASE_INPUT, throwingFetch),
       RazorpayPaymentsApiError,
     );
   });
@@ -267,7 +210,7 @@ describe("createPaymentLink", () => {
     const fetchImpl = fakeFetch({ status: 400, body: { error: { description: "bad request" } } });
     try {
       await createPaymentLink(
-        bearerApiAuth("super-secret-access-token-should-not-leak", "acc_connected_123"),
+        bearerApiAuth("super-secret-access-token-should-not-leak"),
         BASE_INPUT,
         fetchImpl,
       );
@@ -285,7 +228,7 @@ describe("getPaymentLinkStatus", () => {
       body: { id: "plink_abc", status: "paid", amount_paid: 50000 },
     });
     const result = await getPaymentLinkStatus(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
+      bearerApiAuth("access-token-xyz"),
       "plink_abc",
       fetchImpl,
     );
@@ -306,11 +249,7 @@ describe("getPaymentLinkStatus", () => {
         capturedMethod = (init as RequestInit).method;
       },
     );
-    await getPaymentLinkStatus(
-      bearerApiAuth("access-token-xyz", "acc_connected_123"),
-      "plink_abc",
-      fetchImpl,
-    );
+    await getPaymentLinkStatus(bearerApiAuth("access-token-xyz"), "plink_abc", fetchImpl);
     assert.equal(capturedMethod, "GET");
     assert.equal(capturedUrl, "https://api.razorpay.com/v1/payment_links/plink_abc");
   });
@@ -318,12 +257,7 @@ describe("getPaymentLinkStatus", () => {
   test("throws when the response is missing a status field", async () => {
     const fetchImpl = fakeFetch({ status: 200, body: { id: "plink_abc" } });
     await assert.rejects(
-      () =>
-        getPaymentLinkStatus(
-          bearerApiAuth("access-token-xyz", "acc_connected_123"),
-          "plink_abc",
-          fetchImpl,
-        ),
+      () => getPaymentLinkStatus(bearerApiAuth("access-token-xyz"), "plink_abc", fetchImpl),
       RazorpayPaymentsApiError,
     );
   });

@@ -92,88 +92,104 @@ export const listRazorpayConnections = createServerFn({ method: "GET" })
   });
 
 /**
- * Whether Razorpay is configured on this deployment at all (env vars
- * present) — a boolean only, never leaking which vars or their values.
- * Powers the "Not configured" UI state (spec: distinct from "Not
- * connected") without the frontend ever seeing configuration secrets.
+ * Which modes this deployment can connect through Razorpay OAuth (each needs
+ * its own client), and whether live payment links are switched on. Booleans
+ * only, never which variables or their values. API-key connections need no
+ * deployment setup.
  */
 export const getRazorpayIntegrationStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
     const { validateRazorpayEnv } = await import("@/lib/razorpay/razorpay-config.server");
-    const { allPresent } = validateRazorpayEnv();
     const { liveLinksEnabled } = await import("@/lib/payments/payment-request-service.server");
-    // `configured` is OAuth only; API-key connections need no deployment setup.
-    return { configured: allPresent, liveLinksEnabled: liveLinksEnabled() };
+    return {
+      oauthModes: {
+        test: validateRazorpayEnv("test").allPresent,
+        live: validateRazorpayEnv("live").allPresent,
+      },
+      liveLinksEnabled: liveLinksEnabled(),
+    };
   });
 
-const startInputSchema = z.object({ businessId: z.string().uuid() });
+/**
+ * A fresh OAuth state for one mode and the Razorpay authorize URL. The mode
+ * travels in the state's provider ("razorpay_test" / "razorpay_live"), so
+ * the callback learns it from ClickAI's own record, never from the browser.
+ */
+async function beginOAuth(
+  supabaseAdmin: import("@supabase/supabase-js").SupabaseClient<
+    import("@/integrations/supabase/types").Database
+  >,
+  input: { organizationId: string; businessId: string; userId: string; mode: "test" | "live" },
+) {
+  const { organizationId, businessId, userId, mode } = input;
+  const { resolveRazorpayConfig } = await import("@/lib/razorpay/razorpay-config.server");
+  const config = resolveRazorpayConfig(mode);
+  if (!config) {
+    throw new Error(`Razorpay ${mode} sign-in is not available on this deployment yet.`);
+  }
+  const { createOAuthState } = await import("@/lib/google-calendar/oauth-state.server");
+  const state = await createOAuthState(supabaseAdmin, {
+    provider: `razorpay_${mode}`,
+    organizationId,
+    businessId,
+    userId,
+    redirectTo: "/app/integrations",
+  });
+  const { buildAuthorizationUrl } = await import("@/lib/razorpay/razorpay-oauth.server");
+  return { authorizationUrl: buildAuthorizationUrl(config, state) };
+}
 
-/** Begins (or restarts) a Razorpay connection for a business: creates a fresh OAuth state and returns the URL to send the browser to. */
+const startInputSchema = z.object({
+  businessId: z.string().uuid(),
+  mode: z.enum(["test", "live"]),
+  confirmLive: z.boolean().optional(),
+});
+
+/** Begins a Razorpay OAuth connection of one mode for a business. Live needs explicit confirmation. */
 export const startRazorpayConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { businessId: unknown }) => startInputSchema.parse(input))
+  .inputValidator((input: unknown) => startInputSchema.parse(input))
   .handler(async ({ data, context }) => {
-    const organizationId = await resolveOrgId(context);
+    const organizationId = await resolveAdminOrgId(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     await assertBusinessOwnership(supabaseAdmin, organizationId, data.businessId);
-
-    const { resolveRazorpayConfig } = await import("@/lib/razorpay/razorpay-config.server");
-    const config = resolveRazorpayConfig();
-    if (!config) {
-      throw new Error("Razorpay is not configured on this deployment yet. Please contact support.");
+    if (data.mode === "live" && data.confirmLive !== true) {
+      throw new Error("Confirm that this connects your live Razorpay account.");
     }
-
-    const { createOAuthState } = await import("@/lib/google-calendar/oauth-state.server");
-    const state = await createOAuthState(supabaseAdmin, {
-      provider: "razorpay",
+    return beginOAuth(supabaseAdmin, {
       organizationId,
       businessId: data.businessId,
       userId: context.userId,
-      redirectTo: "/app/integrations",
+      mode: data.mode,
     });
-
-    const { buildAuthorizationUrl } = await import("@/lib/razorpay/razorpay-oauth.server");
-    return { authorizationUrl: buildAuthorizationUrl(config, state) };
   });
 
 const connectionIdInputSchema = z.object({ connectionId: z.string().uuid() });
 
-/** Restarts authorization for an existing connection (REAUTH_REQUIRED/ERROR/DISCONNECTED) — same OAuth flow as startRazorpayConnection, scoped to the connection's already-known business. */
+/** Re-authorizes an existing OAuth connection, in that connection's own mode. */
 export const reconnectRazorpayConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { connectionId: unknown }) => connectionIdInputSchema.parse(input))
   .handler(async ({ data, context }) => {
-    const organizationId = await resolveOrgId(context);
+    const organizationId = await resolveAdminOrgId(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: connection, error } = await supabaseAdmin
       .from("razorpay_connections")
-      .select("id, organization_id, business_id")
+      .select("id, organization_id, business_id, mode")
       .eq("id", data.connectionId)
       .maybeSingle();
     if (error) throw error;
     if (!connection || connection.organization_id !== organizationId) {
       throw new Error("That connection does not belong to your workspace.");
     }
-
-    const { resolveRazorpayConfig } = await import("@/lib/razorpay/razorpay-config.server");
-    const config = resolveRazorpayConfig();
-    if (!config) {
-      throw new Error("Razorpay is not configured on this deployment yet. Please contact support.");
-    }
-
-    const { createOAuthState } = await import("@/lib/google-calendar/oauth-state.server");
-    const state = await createOAuthState(supabaseAdmin, {
-      provider: "razorpay",
+    return beginOAuth(supabaseAdmin, {
       organizationId,
       businessId: connection.business_id,
       userId: context.userId,
-      redirectTo: "/app/integrations",
+      mode: connection.mode as "test" | "live",
     });
-
-    const { buildAuthorizationUrl } = await import("@/lib/razorpay/razorpay-oauth.server");
-    return { authorizationUrl: buildAuthorizationUrl(config, state) };
   });
 
 /** Actually verifies the connection is currently usable (a real Razorpay call), not just that a row exists. */

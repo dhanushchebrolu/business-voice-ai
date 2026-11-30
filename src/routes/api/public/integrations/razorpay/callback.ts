@@ -21,6 +21,11 @@ import { createFileRoute } from "@tanstack/react-router";
  * response — this is a browser navigation, not an API call), carrying a
  * ?razorpay=connected|error query param the /app/integrations page reads
  * to show a result banner.
+ *
+ * The mode (test|live) is part of the state's provider ("razorpay_test" /
+ * "razorpay_live", set by razorpay.functions.ts), so it too comes only from
+ * ClickAI's own record. Each consume is a single atomic update; only the
+ * provider the state was issued for can match.
  */
 export const Route = createFileRoute("/api/public/integrations/razorpay/callback")({
   server: {
@@ -37,7 +42,15 @@ export const Route = createFileRoute("/api/public/integrations/razorpay/callback
 
         let redirectTo = "/app/integrations";
         try {
-          const stateContext = await consumeOAuthState(supabaseAdmin, "razorpay", state ?? "");
+          let mode: "test" | "live" = "test";
+          let stateContext;
+          try {
+            stateContext = await consumeOAuthState(supabaseAdmin, "razorpay_test", state ?? "");
+          } catch (err) {
+            if (!(err instanceof OAuthStateError)) throw err;
+            mode = "live";
+            stateContext = await consumeOAuthState(supabaseAdmin, "razorpay_live", state ?? "");
+          }
           redirectTo = stateContext.redirectTo ?? redirectTo;
 
           if (razorpayError) {
@@ -59,6 +72,7 @@ export const Route = createFileRoute("/api/public/integrations/razorpay/callback
           const { connectionId } = await completeRazorpayOAuth(supabaseAdmin, {
             organizationId: stateContext.organizationId,
             businessId: stateContext.businessId,
+            mode,
             code,
           });
 

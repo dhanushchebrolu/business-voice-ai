@@ -33,6 +33,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { mapProviderPaymentLinkStatus } from "../razorpay/razorpay-payments.server.ts";
+import { markRazorpayAuthorizationRevoked } from "../razorpay/razorpay-connection.server.ts";
 import {
   recordPaymentDomainEvent,
   dispatchPaymentDomainEvent,
@@ -166,6 +167,7 @@ const WEBHOOK_LEASE_SECONDS = 60;
 
 export type WebhookOutcome =
   | "duplicate"
+  | "authorization_revoked"
   | "in_progress"
   | "account_mismatch"
   | "no_matching_request"
@@ -257,6 +259,21 @@ async function applyWebhook(
   fetchImpl: typeof fetch,
 ): Promise<ProcessWebhookResult> {
   const { eventName, entity } = parseWebhookPayload(input.rawBody);
+
+  // The merchant revoked ClickAI's OAuth access in Razorpay. Only the shared
+  // (partner) route can receive this: it is signed with the partner secret.
+  if (eventName === "account.app.authorization_revoked") {
+    if (input.connectionId || !entity.accountId) {
+      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
+        eventType: eventName,
+        error: "Authorization-revoked event without an account, or on a merchant route.",
+      });
+      return { outcome: "ignored" };
+    }
+    await markRazorpayAuthorizationRevoked(supabaseAdmin, entity.accountId);
+    await markWebhookEvent(supabaseAdmin, provider, input.eventId, { eventType: eventName });
+    return { outcome: "authorization_revoked" };
+  }
 
   const paymentRequest = await resolvePaymentRequest(supabaseAdmin, entity, input.connectionId);
   if (!paymentRequest) {

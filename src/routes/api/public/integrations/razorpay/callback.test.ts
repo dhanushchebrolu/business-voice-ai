@@ -17,7 +17,8 @@ const code = src.replace(/\/\*\*[\s\S]*?\*\//g, "");
 
 describe("tenant identity never comes from the query string", () => {
   test("organizationId/businessId used for the connection come only from the consumed OAuth state, never from url.searchParams", () => {
-    assert.match(code, /consumeOAuthState\(\s*supabaseAdmin,\s*"razorpay",\s*state/);
+    assert.match(code, /consumeOAuthState\(supabaseAdmin, "razorpay_test", state/);
+    assert.match(code, /consumeOAuthState\(supabaseAdmin, "razorpay_live", state/);
     assert.match(code, /stateContext\.organizationId/);
     assert.match(code, /stateContext\.businessId/);
     assert.doesNotMatch(code, /organizationId:\s*url\.searchParams/);
@@ -29,6 +30,17 @@ describe("tenant identity never comes from the query string", () => {
     const exchangeIdx = code.indexOf("completeRazorpayOAuth(");
     assert.ok(stateIdx > -1 && exchangeIdx > -1);
     assert.ok(stateIdx < exchangeIdx, "state must be consumed before the code exchange runs");
+  });
+});
+
+describe("the mode comes from the consumed state, never the request", () => {
+  test("only a state issued for razorpay_live completes a live connection; the mode is never read from the URL", () => {
+    assert.match(
+      code,
+      /mode = "live";\s*stateContext = await consumeOAuthState\(supabaseAdmin, "razorpay_live"/,
+    );
+    assert.doesNotMatch(code, /searchParams\.get\("mode"\)/);
+    assert.match(code, /businessId: stateContext\.businessId,\s*mode,\s*code,/);
   });
 });
 

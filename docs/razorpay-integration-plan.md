@@ -114,3 +114,28 @@ Blocked on: Technology Partner approval; dev/prod client credentials; registerin
 - Apply `20261203090000` to production (it is additive apart from replacing one unique constraint, dropping NOT NULL on `payment_requests.booking_id`, and the mode backfill). The rollback refuses while new-only rows exist.
 - `RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` must be set on the Worker before anyone connects keys (connect fails without it).
 - A deploy. `RAZORPAY_LIVE_PAYMENT_LINKS_ENABLED` stays unset until live use is approved.
+
+## 10. P4 status 2026-12-01: implemented and tested locally (no Razorpay account used)
+
+| Proposal item | Done in |
+|---|---|
+| 1. JSON token/refresh body | `razorpay-oauth.server.ts` (exact-request tests in `razorpay-oauth.server.test.ts`) |
+| 2. Test/Live per OAuth client, `mode` on the code exchange, mode carried in ClickAI's own OAuth state (`razorpay_test` / `razorpay_live`) | `razorpay-config.server.ts`, `razorpay.functions.ts`, `callback.ts` |
+| 3. No `X-Razorpay-Account` header (Bearer only) | `razorpay-payments.server.ts` |
+| 4. Revoke on disconnect (refresh token, then access token; best effort, recorded in `last_error` on failure) | `disconnectRazorpayConnection` |
+| 5. `account.app.authorization_revoked` → that account's OAuth connections REAUTH_REQUIRED, tokens deleted (shared route only) | `payment-webhook.server.ts`, `markRazorpayAuthorizationRevoked` |
+| 6. Refresh compare-and-swap; re-read before REAUTH | `getValidAccessToken` (`razorpay-oauth-lifecycle.test.ts`) |
+| 7. Documented default endpoints and `read_write` scope | `RAZORPAY_OAUTH_DEFAULTS` |
+
+Also: connecting now **requires** `razorpay_account_id` in the token response; without it, nothing is stored. Starting and reconnecting OAuth is owner/admin only, and starting a live OAuth connection needs `confirmLive`.
+
+New env names (`.env.example`): `RAZORPAY_TEST_CLIENT_ID`, `RAZORPAY_TEST_CLIENT_SECRET`, optional `RAZORPAY_TEST_REDIRECT_URI` and `RAZORPAY_OAUTH_REVOKE_URL`. `RAZORPAY_CLIENT_ID`/`RAZORPAY_CLIENT_SECRET` are now the **production (live-only)** client. `RAZORPAY_OAUTH_AUTHORIZE_URL`, `_TOKEN_URL` and `_SCOPE` are optional overrides. `RAZORPAY_ACCOUNT_HEADER_NAME` is removed.
+
+Known limit: if two refreshes **both** succeed (contrary to Razorpay's documented rotation), the later pair is discarded and only serves its own call. See the `shortcut:` comment.
+
+External blockers (unchanged; nothing here needs or used them):
+1. ClickAI approved as a Razorpay Technology Partner (request through Razorpay support; partner KYC).
+2. A Partner Application created by the partner account Owner, giving the development and production client id/secret.
+3. Register the redirect URI(s) on each client (production: HTTPS only).
+4. Configure the application's webhook (URL `/api/public/webhooks/razorpay-payments`, a secret stored as `RAZORPAY_CUSTOMER_PAYMENTS_WEBHOOK_SECRET`, events `payment_link.*`, `payment.failed`, `account.app.authorization_revoked`).
+5. Then one manual **test-mode** authorization with the development client. Live authorization needs your separate approval.

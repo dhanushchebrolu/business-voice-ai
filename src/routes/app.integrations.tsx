@@ -283,10 +283,14 @@ function IntegrationsPage() {
     }
   }
 
-  async function handleConnectRazorpay(businessId: string) {
+  async function handleConnectRazorpay(
+    businessId: string,
+    mode: "test" | "live",
+    confirmLive: boolean,
+  ) {
     setConnectingRazorpayFor(businessId);
     try {
-      const result = await startRazorpayFn({ data: { businessId } });
+      const result = await startRazorpayFn({ data: { businessId, mode, confirmLive } });
       window.location.href = result.authorizationUrl;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Couldn't start the Razorpay connection.");
@@ -497,12 +501,14 @@ function IntegrationsPage() {
                   key={business.id}
                   businessId={business.id}
                   businessName={business.name}
-                  oauthConfigured={razorpayStatusRes.data?.configured ?? false}
+                  oauthModes={razorpayStatusRes.data?.oauthModes ?? { test: false, live: false }}
                   connections={(razorpayConnectionsRes.data ?? []).filter(
                     (c) => c.business_id === business.id,
                   )}
                   connectingOAuth={connectingRazorpayFor === business.id}
-                  onConnectOAuth={() => handleConnectRazorpay(business.id)}
+                  onConnectOAuth={(mode, confirmLive) =>
+                    handleConnectRazorpay(business.id, mode, confirmLive)
+                  }
                   verifyingId={verifyingRazorpayId}
                   onVerify={handleVerifyRazorpay}
                   reconnectingId={reconnectingRazorpayId}

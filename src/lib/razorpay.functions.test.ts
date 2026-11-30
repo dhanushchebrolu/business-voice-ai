@@ -66,9 +66,17 @@ describe("credential handling", () => {
     assert.match(src, /createOAuthState\(/);
   });
 
-  test("start and reconnect both build the authorization URL through the shared razorpay-oauth module, not a hand-written URL", () => {
-    const matches = src.match(/buildAuthorizationUrl\(/g) ?? [];
-    assert.equal(matches.length, 2, "startRazorpayConnection and reconnectRazorpayConnection");
+  test("start and reconnect both build the authorization URL through one shared helper and the razorpay-oauth module", () => {
+    assert.equal(src.match(/buildAuthorizationUrl\(/g)?.length, 1);
+    assert.equal(code.match(/return beginOAuth\(supabaseAdmin, \{/g)?.length, 2);
+  });
+
+  test("the OAuth mode is explicit, carried in ClickAI's own state, and live start needs confirmation", () => {
+    assert.match(code, /mode: z\.enum\(\["test", "live"\]\),/);
+    assert.match(code, /provider: `razorpay_\$\{mode\}`/);
+    assert.match(code, /data\.mode === "live" && data\.confirmLive !== true/);
+    // Reconnect re-authorizes in the connection's own stored mode, never one from the request.
+    assert.match(code, /mode: connection\.mode as "test" \| "live"/);
   });
 });
 

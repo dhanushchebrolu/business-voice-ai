@@ -62,10 +62,18 @@ function makeFakeSupabase(script: { table: string; op: string; result: unknown }
           };
         },
         update(payload: unknown) {
-          return {
-            eq: (col: string, val: unknown) =>
-              Promise.resolve(next(table, "update", payload, { [col]: val })),
+          // Chainable and consumed once, when awaited.
+          const where: Record<string, unknown> = {};
+          const u = {
+            eq(col: string, val: unknown) {
+              where[col] = val;
+              return u;
+            },
+            then(resolve: (v: unknown) => void, reject: (e: unknown) => void) {
+              return Promise.resolve(next(table, "update", payload, where)).then(resolve, reject);
+            },
           };
+          return u;
         },
       };
       return chain;
@@ -294,6 +302,19 @@ describe("RazorpayPaymentProvider.verifyConnection / getValidAccessToken", () =>
           error: null,
         },
       },
+      // invalid_grant: three re-reads find the row unchanged, then REAUTH is recorded.
+      ...Array.from({ length: 3 }, () => ({
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: {
+          data: {
+            encrypted_credentials: encrypted,
+            token_expires_at: null,
+            connection_status: "CONNECTED",
+          },
+          error: null,
+        },
+      })),
       { table: "razorpay_connections", op: "update", result: { error: null } },
     ]);
     const fetchImpl = fakeFetchSequence([{ status: 400, body: { error: "invalid_grant" } }]);

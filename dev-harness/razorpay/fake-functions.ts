@@ -23,7 +23,7 @@ export async function listOrgBusinessesForRazorpay() {
   return [BUSINESS];
 }
 export async function getRazorpayIntegrationStatus() {
-  return { configured: false, liveLinksEnabled: state.liveLinksEnabled };
+  return { oauthModes: { test: true, live: true }, liveLinksEnabled: state.liveLinksEnabled };
 }
 export async function listRazorpayConnections() {
   return state.connections.map((c) => ({ ...c }));

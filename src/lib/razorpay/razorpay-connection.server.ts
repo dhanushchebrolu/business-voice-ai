@@ -35,11 +35,12 @@ import { encryptCredential, decryptCredential } from "./razorpay-crypto.server.t
 import {
   exchangeAuthorizationCode,
   refreshAccessToken,
+  revokeToken,
   fetchMerchantDetails,
   RazorpayOAuthError,
   type RazorpayMerchantDetails,
 } from "./razorpay-oauth.server.ts";
-import { resolveRazorpayConfig } from "./razorpay-config.server.ts";
+import { resolveRazorpayConfig, type RazorpayMode } from "./razorpay-config.server.ts";
 import {
   basicApiAuth,
   bearerApiAuth,
@@ -50,7 +51,7 @@ import {
 
 type Client = SupabaseClient<Database>;
 
-export type RazorpayMode = "test" | "live";
+export type { RazorpayMode };
 
 export class RazorpayConnectionError extends Error {
   code:
@@ -68,14 +69,7 @@ export class RazorpayConnectionError extends Error {
   }
 }
 
-/**
- * Credentials as actually returned by Razorpay's token endpoint, whose
- * exact shape this session could not independently verify. refreshToken
- * is optional (spec: "if the flow provides refresh tokens") — when
- * absent, getValidAccessToken() below falls back to reusing the stored
- * access token until it expires, then requires reconnect (there is
- * nothing to refresh from).
- */
+/** encrypted_credentials of an auth_type='oauth' row. */
 interface StoredCredentials {
   accessToken: string;
   refreshToken?: string | undefined;
@@ -88,28 +82,28 @@ interface StoredApiKeyCredentials {
 
 const TOKEN_EXPIRY_SAFETY_MARGIN_MS = 60_000;
 
+function notConfigured(mode: RazorpayMode): RazorpayConnectionError {
+  return new RazorpayConnectionError(
+    `Razorpay ${mode} OAuth is not configured on this deployment.`,
+    "NOT_CONFIGURED",
+  );
+}
+
 /**
- * Completes a Razorpay OAuth flow: exchange the authorization code,
- * optionally fetch merchant details (if RAZORPAY_MERCHANT_DETAILS_URL is
- * configured), encrypt and upsert the connection row as CONNECTED. Used
- * for BOTH an initial connect and a reconnect — the unique
- * (organization_id, business_id, provider) constraint means a reconnect
- * upserts onto the same row rather than creating a duplicate, which also
- * makes a retried/duplicate callback safe (spec: idempotent OAuth
- * callback processing).
+ * Completes a Razorpay OAuth flow for ONE mode: exchange the code (the
+ * token request carries that mode, so Razorpay issues a test or a live
+ * token), require the merchant's razorpay_account_id (the connection's
+ * identity), encrypt and upsert the business's connection of that mode as
+ * CONNECTED. The other mode's connection is never touched. Upserting on
+ * (organization, business, provider, mode) also makes a retried callback safe.
  */
 export async function completeRazorpayOAuth(
   supabaseAdmin: Client,
-  input: { organizationId: string; businessId: string; code: string },
+  input: { organizationId: string; businessId: string; mode: RazorpayMode; code: string },
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ connectionId: string }> {
-  const config = resolveRazorpayConfig();
-  if (!config) {
-    throw new RazorpayConnectionError(
-      "Razorpay is not configured on this deployment.",
-      "NOT_CONFIGURED",
-    );
-  }
+  const config = resolveRazorpayConfig(input.mode);
+  if (!config) throw notConfigured(input.mode);
 
   let tokens;
   try {
@@ -127,10 +121,19 @@ export async function completeRazorpayOAuth(
   try {
     merchant = await fetchMerchantDetails(config, tokens.accessToken, fetchImpl);
   } catch {
-    // Non-fatal: the connection is still real and usable even if the
-    // optional merchant-details lookup fails or is unconfigured. Display
-    // fields simply stay unset until the next successful verification.
+    // Optional lookup (normally unconfigured): the token response already
+    // identifies the account.
     merchant = null;
+  }
+
+  const accountId = tokens.accountId ?? merchant?.accountId;
+  if (!accountId) {
+    // Without the account id ClickAI cannot tell which merchant this is,
+    // so nothing is stored.
+    throw new RazorpayConnectionError(
+      "Razorpay did not say which account was connected. Please try again.",
+      "OAUTH_FAILED",
+    );
   }
 
   const encrypted = encryptCredential(
@@ -141,7 +144,6 @@ export async function completeRazorpayOAuth(
   );
   const tokenExpiresAt = new Date(Date.now() + tokens.expiresInSeconds * 1000).toISOString();
   const now = new Date().toISOString();
-  const accountId = merchant?.accountId ?? tokens.accountId ?? null;
 
   const { data, error } = await supabaseAdmin
     .from("razorpay_connections")
@@ -150,12 +152,10 @@ export async function completeRazorpayOAuth(
         organization_id: input.organizationId,
         business_id: input.businessId,
         provider: "razorpay",
-        // The token request sends Razorpay no `mode`, and Razorpay then issues
-        // a LIVE token, so that is what this row truthfully is. Choosing test
-        // or live for OAuth is P4 work (see docs/razorpay-integration-plan.md).
-        mode: "live",
+        mode: input.mode,
         auth_type: "oauth",
         key_id: null,
+        encrypted_webhook_secret: null,
         connection_status: "CONNECTED",
         merchant_status: merchant?.status ?? null,
         razorpay_account_id: accountId,
@@ -165,6 +165,7 @@ export async function completeRazorpayOAuth(
         phone: merchant?.phone ?? null,
         encrypted_credentials: encrypted,
         token_expires_at: tokenExpiresAt,
+        scopes: [config.oauthScope],
         connected_at: now,
         last_verified_at: now,
         disconnected_at: null,
@@ -184,23 +185,21 @@ export async function completeRazorpayOAuth(
 }
 
 /**
- * Disconnects ClickAI's access. Razorpay's exact token-revocation endpoint
- * (if one exists for this OAuth flow) could not be confirmed in this
- * session — see razorpay-config.server.ts's module doc comment — so this
- * does not attempt to call one; it removes the locally-held credentials
- * and marks the connection DISCONNECTED, which is sufficient to stop
- * ClickAI from using them regardless of server-side revocation support.
- * Non-sensitive historical metadata (business_name/display_name/
- * razorpay_account_id/connected_at) is preserved rather than cleared, per
- * spec section 34 ("preserve non-sensitive historical metadata").
+ * Disconnects ClickAI's access. For an OAuth connection the refresh and
+ * access tokens are first revoked at Razorpay (POST /revoke), best effort:
+ * a failed revoke (Razorpay down, token already revoked, OAuth no longer
+ * configured) is recorded in last_error but never blocks the disconnect,
+ * because clearing the stored credentials already stops ClickAI from using
+ * them. Non-sensitive history (account id, names, connected_at) is kept.
  */
 export async function disconnectRazorpayConnection(
   supabaseAdmin: Client,
   input: { organizationId: string; connectionId: string },
-): Promise<void> {
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ revoked: boolean }> {
   const { data: existing, error: readError } = await supabaseAdmin
     .from("razorpay_connections")
-    .select("id, organization_id")
+    .select("id, organization_id, auth_type, mode, encrypted_credentials")
     .eq("id", input.connectionId)
     .maybeSingle();
   if (readError) throw readError;
@@ -211,6 +210,28 @@ export async function disconnectRazorpayConnection(
     );
   }
 
+  let revoked = false;
+  let revokeError: string | null = null;
+  if (existing.auth_type === "oauth" && existing.encrypted_credentials) {
+    const config = resolveRazorpayConfig(existing.mode as RazorpayMode);
+    try {
+      if (!config) throw notConfigured(existing.mode as RazorpayMode);
+      const stored = JSON.parse(
+        decryptCredential(existing.encrypted_credentials),
+      ) as StoredCredentials;
+      // The refresh token first: it is the one that could mint new access.
+      if (stored.refreshToken) {
+        await revokeToken(config, stored.refreshToken, "refresh_token", fetchImpl);
+      }
+      await revokeToken(config, stored.accessToken, "access_token", fetchImpl);
+      revoked = true;
+    } catch (err) {
+      revokeError = `Disconnected, but revoking access at Razorpay failed: ${
+        err instanceof Error ? err.message : "unknown error"
+      }`;
+    }
+  }
+
   const { error } = await supabaseAdmin
     .from("razorpay_connections")
     .update({
@@ -219,20 +240,85 @@ export async function disconnectRazorpayConnection(
       token_expires_at: null,
       use_for_agents: false,
       disconnected_at: new Date().toISOString(),
-      last_error: null,
+      last_error: revokeError,
     })
     .eq("id", input.connectionId);
   if (error) throw error;
+  return { revoked };
 }
 
 /**
- * Mints a currently-valid access token for a connection: reads the row,
- * decrypts stored credentials. If the cached access token is still valid
- * (with a safety margin), reuses it without a network call. Otherwise, if
- * a refresh token is available, refreshes it. On invalid_grant/401 (or no
- * refresh token and an expired access token), marks the connection
- * REAUTH_REQUIRED and throws — callers must never silently proceed as if
- * the connection were healthy.
+ * Marks every OAuth connection of a Razorpay account as needing
+ * re-authorization, with its tokens deleted, after Razorpay reported
+ * (account.app.authorization_revoked) that the merchant revoked ClickAI's
+ * access. Applies to both modes: the event does not say which. Returns how
+ * many connections changed.
+ */
+export async function markRazorpayAuthorizationRevoked(
+  supabaseAdmin: Client,
+  razorpayAccountId: string,
+): Promise<number> {
+  const { data, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .update({
+      connection_status: "REAUTH_REQUIRED",
+      encrypted_credentials: null,
+      token_expires_at: null,
+      use_for_agents: false,
+      last_error: "Access was revoked in Razorpay. Reconnect to continue.",
+    })
+    .eq("razorpay_account_id", razorpayAccountId)
+    .eq("auth_type", "oauth")
+    .neq("connection_status", "DISCONNECTED")
+    .select("id");
+  if (error) throw error;
+  return data?.length ?? 0;
+}
+
+const REREAD_ATTEMPTS = 3;
+const REREAD_DELAY_MS = 200;
+
+type CredentialRow = {
+  encrypted_credentials: string | null;
+  token_expires_at: string | null;
+  connection_status: string;
+};
+
+async function readCredentialRow(
+  supabaseAdmin: Client,
+  connectionId: string,
+): Promise<CredentialRow | null> {
+  const { data, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .select("encrypted_credentials, token_expires_at, connection_status")
+    .eq("id", connectionId)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+function validToken(row: CredentialRow | null): string | null {
+  if (!row?.encrypted_credentials || row.connection_status !== "CONNECTED") return null;
+  const expiresAt = row.token_expires_at ? new Date(row.token_expires_at).getTime() : 0;
+  if (expiresAt - TOKEN_EXPIRY_SAFETY_MARGIN_MS <= Date.now()) return null;
+  return (JSON.parse(decryptCredential(row.encrypted_credentials)) as StoredCredentials)
+    .accessToken;
+}
+
+/**
+ * A currently valid access token for an OAuth connection: the stored one
+ * while it has more than a minute left, otherwise a refreshed one.
+ *
+ * Razorpay rotates the refresh token on every refresh and the old one stops
+ * working at once, so two workers refreshing together must not break the
+ * connection:
+ *   - the new pair is written only if the stored credentials are still the
+ *     ones this worker refreshed from (compare-and-swap on the ciphertext);
+ *   - a worker whose refresh fails with invalid_grant re-reads the row: if
+ *     another worker has meanwhile stored a fresh pair, that token is used;
+ *     only if the row still holds the exact credentials that failed is the
+ *     connection marked REAUTH_REQUIRED (again compare-and-swap).
+ * A REAUTH_REQUIRED/DISCONNECTED connection never yields a token.
  */
 async function getValidAccessToken(
   supabaseAdmin: Client,
@@ -241,7 +327,7 @@ async function getValidAccessToken(
 ): Promise<string> {
   const { data: connection, error } = await supabaseAdmin
     .from("razorpay_connections")
-    .select("id, auth_type, connection_status, encrypted_credentials, token_expires_at")
+    .select("id, auth_type, mode, connection_status, encrypted_credentials, token_expires_at")
     .eq("id", connectionId)
     .maybeSingle();
   if (error) throw error;
@@ -266,53 +352,55 @@ async function getValidAccessToken(
       "REAUTH_REQUIRED",
     );
   }
-  if (!connection.encrypted_credentials) {
+  const original = connection.encrypted_credentials;
+  if (!original) {
     throw new RazorpayConnectionError("No Razorpay credentials are stored.", "REAUTH_REQUIRED");
   }
 
-  const stored = JSON.parse(
-    decryptCredential(connection.encrypted_credentials),
-  ) as StoredCredentials;
+  const cached = validToken(connection);
+  if (cached) return cached;
 
-  const expiresAt = connection.token_expires_at
-    ? new Date(connection.token_expires_at).getTime()
-    : 0;
-  const stillValid = expiresAt - TOKEN_EXPIRY_SAFETY_MARGIN_MS > Date.now();
-  if (stillValid) {
-    return stored.accessToken;
-  }
-
-  if (!stored.refreshToken) {
+  const stored = JSON.parse(decryptCredential(original)) as StoredCredentials;
+  const markReauth = async (message: string) => {
+    // Only over the exact credentials that failed: never over a fresh pair.
     await supabaseAdmin
       .from("razorpay_connections")
-      .update({
-        connection_status: "REAUTH_REQUIRED",
-        last_error: "Access token expired and no refresh token is available.",
-      })
-      .eq("id", connectionId);
+      .update({ connection_status: "REAUTH_REQUIRED", last_error: message })
+      .eq("id", connectionId)
+      .eq("encrypted_credentials", original);
+  };
+
+  if (!stored.refreshToken) {
+    await markReauth("Access token expired and no refresh token is available.");
     throw new RazorpayConnectionError(
       "This Razorpay connection has expired. Please reconnect.",
       "REAUTH_REQUIRED",
     );
   }
 
-  const config = resolveRazorpayConfig();
-  if (!config) {
-    throw new RazorpayConnectionError(
-      "Razorpay is not configured on this deployment.",
-      "NOT_CONFIGURED",
-    );
-  }
+  const mode = connection.mode as RazorpayMode;
+  const config = resolveRazorpayConfig(mode);
+  if (!config) throw notConfigured(mode);
 
   let tokens;
   try {
     tokens = await refreshAccessToken(config, stored.refreshToken, fetchImpl);
   } catch (err) {
     if (err instanceof RazorpayOAuthError && err.status === 401) {
-      await supabaseAdmin
-        .from("razorpay_connections")
-        .update({ connection_status: "REAUTH_REQUIRED", last_error: err.message })
-        .eq("id", connectionId);
+      // Possibly another worker refreshed first and rotated our refresh
+      // token away: give its write a moment to land, then use its token.
+      for (let attempt = 0; attempt < REREAD_ATTEMPTS; attempt++) {
+        const row = await readCredentialRow(supabaseAdmin, connectionId);
+        if (row?.encrypted_credentials !== original) {
+          const fresh = validToken(row);
+          if (fresh) return fresh;
+          break;
+        }
+        if (attempt < REREAD_ATTEMPTS - 1) {
+          await new Promise((r) => setTimeout(r, REREAD_DELAY_MS));
+        }
+      }
+      await markReauth(err.message);
       throw new RazorpayConnectionError(
         "Razorpay access has expired or been revoked. Please reconnect.",
         "REAUTH_REQUIRED",
@@ -331,22 +419,25 @@ async function getValidAccessToken(
     );
   }
 
-  const nextCredentials = encryptCredential(
-    JSON.stringify({
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken ?? stored.refreshToken,
-    } satisfies StoredCredentials),
-  );
-
-  await supabaseAdmin
+  const { error: swapError } = await supabaseAdmin
     .from("razorpay_connections")
     .update({
-      encrypted_credentials: nextCredentials,
+      encrypted_credentials: encryptCredential(
+        JSON.stringify({
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken ?? stored.refreshToken,
+        } satisfies StoredCredentials),
+      ),
       token_expires_at: new Date(Date.now() + tokens.expiresInSeconds * 1000).toISOString(),
       last_error: null,
     })
-    .eq("id", connectionId);
-
+    .eq("id", connectionId)
+    .eq("encrypted_credentials", original);
+  if (swapError) throw swapError;
+  // shortcut: when another worker stored its pair first, ours is not written
+  // and our access token serves this one call. Razorpay documents that the
+  // first refresh invalidates the shared refresh token, so both succeeding
+  // should not happen; if it is seen, add a refresh lease column.
   return tokens.accessToken;
 }
 
@@ -370,7 +461,7 @@ export async function verifyRazorpayConnection(
 ): Promise<{ status: RazorpayConnectionHealthStatus }> {
   const { data: existing, error: readError } = await supabaseAdmin
     .from("razorpay_connections")
-    .select("id, organization_id, connection_status, auth_type")
+    .select("id, organization_id, connection_status, auth_type, mode")
     .eq("id", input.connectionId)
     .maybeSingle();
   if (readError) throw readError;
@@ -404,7 +495,7 @@ export async function verifyRazorpayConnection(
     return { status: "ERROR" };
   }
 
-  const config = resolveRazorpayConfig();
+  const config = resolveRazorpayConfig(existing.mode as RazorpayMode);
   let merchant: RazorpayMerchantDetails | null = null;
   if (config) {
     try {
@@ -638,14 +729,8 @@ export async function getRazorpayApiAuth(
     ) as StoredApiKeyCredentials;
     return basicApiAuth(row.key_id, keySecret);
   }
-  if (!row.razorpay_account_id) {
-    throw new RazorpayConnectionError(
-      "This connection has no Razorpay account id on record yet.",
-      "NOT_FOUND",
-    );
-  }
   const accessToken = await getValidAccessToken(supabaseAdmin, row.id, fetchImpl);
-  return bearerApiAuth(accessToken, row.razorpay_account_id);
+  return bearerApiAuth(accessToken);
 }
 
 /** Decrypted webhook secret of an API-key connection, or null when it has none. Server-only. */

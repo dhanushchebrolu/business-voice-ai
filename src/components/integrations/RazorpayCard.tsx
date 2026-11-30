@@ -33,8 +33,8 @@ import { connectRazorpayWithApiKey, setRazorpayAgentConnection } from "@/lib/raz
 /**
  * Razorpay for one business: a Test and a Live connection, side by side and
  * fully independent (own keys, webhook secret and status). A connection is
- * made with the merchant's own API keys, or with Razorpay OAuth where this
- * deployment has OAuth configured (live only for now). The business also
+ * made with the merchant's own API keys, or with Razorpay OAuth for each
+ * mode whose OAuth client this deployment has configured. The business also
  * picks which connection, if any, its AI agents create payment links on.
  *
  * OAuth start/reconnect, verify and disconnect stay owned by the parent route
@@ -88,7 +88,7 @@ function copy(text: string) {
 export function RazorpayCard({
   businessId,
   businessName,
-  oauthConfigured,
+  oauthModes,
   connections,
   connectingOAuth,
   onConnectOAuth,
@@ -101,11 +101,11 @@ export function RazorpayCard({
 }: {
   businessId: string;
   businessName: string;
-  /** Whether Razorpay OAuth is configured on this deployment. API keys need no deployment setup. */
-  oauthConfigured: boolean;
+  /** Which modes this deployment can connect through Razorpay OAuth. API keys need no deployment setup. */
+  oauthModes: Record<RazorpayMode, boolean>;
   connections: RazorpayConnectionSummary[];
   connectingOAuth: boolean;
-  onConnectOAuth: () => void;
+  onConnectOAuth: (mode: RazorpayMode, confirmLive: boolean) => void;
   verifyingId: string | null;
   onVerify: (connectionId: string) => void;
   reconnectingId: string | null;
@@ -158,7 +158,7 @@ export function RazorpayCard({
             key={mode}
             mode={mode}
             connection={byMode(mode)}
-            oauthConfigured={oauthConfigured}
+            oauthAvailable={oauthModes[mode]}
             connectingOAuth={connectingOAuth}
             onConnectOAuth={onConnectOAuth}
             onConnectKeys={() => setKeyDialogMode(mode)}
@@ -201,7 +201,7 @@ export function RazorpayCard({
 function ModeRow({
   mode,
   connection,
-  oauthConfigured,
+  oauthAvailable,
   connectingOAuth,
   onConnectOAuth,
   onConnectKeys,
@@ -216,9 +216,9 @@ function ModeRow({
 }: {
   mode: RazorpayMode;
   connection: RazorpayConnectionSummary | null;
-  oauthConfigured: boolean;
+  oauthAvailable: boolean;
   connectingOAuth: boolean;
-  onConnectOAuth: () => void;
+  onConnectOAuth: (mode: RazorpayMode, confirmLive: boolean) => void;
   onConnectKeys: () => void;
   verifying: boolean;
   onVerify: (connectionId: string) => void;
@@ -233,8 +233,6 @@ function ModeRow({
   const connected = status === "CONNECTED";
   const isKeys = connection?.auth_type === "api_key";
   const label = mode === "live" ? "Live" : "Test";
-  // OAuth issues live tokens only, until OAuth mode selection lands.
-  const canOAuth = oauthConfigured && mode === "live";
 
   return (
     <div className="rounded-lg border border-border p-3">
@@ -304,18 +302,17 @@ function ModeRow({
             {connection && isKeys ? "Update API keys" : "Connect with API keys"}
           </Button>
         )}
-        {canOAuth && (!connection || connection.auth_type === "oauth") && !connected && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={connectingOAuth || reconnecting}
-            onClick={() => (connection ? onReconnectOAuth(connection.id) : onConnectOAuth())}
-          >
-            {connectingOAuth || reconnecting ? (
-              <Loader2 className="mr-1.5 size-4 animate-spin" />
-            ) : null}
-            Connect with Razorpay
-          </Button>
+        {oauthAvailable && !connected && (
+          <OAuthButton
+            mode={mode}
+            busy={connectingOAuth || reconnecting}
+            // An OAuth connection re-authorizes in its own mode; otherwise start fresh.
+            onStart={(confirmLive) =>
+              connection?.auth_type === "oauth"
+                ? onReconnectOAuth(connection.id)
+                : onConnectOAuth(mode, confirmLive)
+            }
+          />
         )}
         {connection && status !== "DISCONNECTED" && (
           <>
@@ -368,6 +365,42 @@ function ModeRow({
         )}
       </div>
     </div>
+  );
+}
+
+function OAuthButton({
+  mode,
+  busy,
+  onStart,
+}: {
+  mode: RazorpayMode;
+  busy: boolean;
+  onStart: (confirmLive: boolean) => void;
+}) {
+  const button = (onClick?: () => void) => (
+    <Button size="sm" variant="outline" disabled={busy} onClick={onClick}>
+      {busy ? <Loader2 className="mr-1.5 size-4 animate-spin" /> : null}
+      Sign in with Razorpay
+    </Button>
+  );
+  if (mode === "test") return button(() => onStart(false));
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>{button()}</AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Connect your LIVE Razorpay account?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Razorpay will ask you to let ClickAI create payment links in your live account. Payments
+            through this connection move real money.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={() => onStart(true)}>Continue to Razorpay</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
