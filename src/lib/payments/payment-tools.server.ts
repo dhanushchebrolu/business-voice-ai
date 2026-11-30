@@ -31,6 +31,8 @@ import {
 } from "../calendar/booking-service.server.ts";
 import {
   createPaymentRequestForBooking,
+  createPaymentLinkRequest,
+  resolveAgentPaymentMode,
   PaymentRequestError,
   type PaymentRequestRecord,
 } from "./payment-request-service.server.ts";
@@ -213,6 +215,89 @@ export async function request_payment(
       whatsappSent,
     },
   };
+}
+
+export interface CreatePaymentLinkToolInput {
+  organizationId: string;
+  businessId: string;
+  /**
+   * Integer paise, decided by server code (a service price, an invoice), never
+   * a figure the model produced: the same rule as booking payments.
+   */
+  amountMinorUnits: number;
+  description: string;
+  customerName?: string | undefined;
+  customerContact?: string | undefined;
+  /** Stable for one agent intent (e.g. `${callId}:deposit`), so a retried tool call returns the same link. */
+  idempotencyKey: string;
+}
+
+export interface CreatePaymentLinkToolResult {
+  paymentRequestId: string;
+  mode: "test" | "live";
+  status: PaymentStatus;
+  paymentLinkUrl: string | null;
+}
+
+/**
+ * A payment link outside any booking, for an AI agent: created in the mode of
+ * the business's agent connection (use_for_agents; none chosen = refused,
+ * never a fallback to live) and returned, NOT sent. A later delivery step
+ * (e.g. WhatsApp's sendWhatsAppPaymentMessage) takes paymentLinkUrl from here.
+ * Gated by the same payment_request capability as request_payment.
+ *
+ * shortcut: not registered in ai-tools.server.ts yet, so no agent can call it;
+ * register it (with a server-derived amount) when an agent flow needs one.
+ */
+export async function create_payment_link(
+  supabaseAdmin: Client,
+  input: CreatePaymentLinkToolInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ToolResult<CreatePaymentLinkToolResult>> {
+  const permissionError = await assertToolPermission(
+    supabaseAdmin,
+    input.organizationId,
+    input.businessId,
+    "payment_request",
+  );
+  if (permissionError) return fail(permissionError.errorCode, permissionError.message);
+
+  try {
+    const mode = await resolveAgentPaymentMode(
+      supabaseAdmin,
+      input.organizationId,
+      input.businessId,
+    );
+    if (!mode) {
+      return fail(
+        "MERCHANT_NOT_CONNECTED",
+        "This business has not chosen a Razorpay connection for AI agents.",
+      );
+    }
+    const record = await createPaymentLinkRequest(supabaseAdmin, {
+      organizationId: input.organizationId,
+      businessId: input.businessId,
+      mode,
+      source: "agent",
+      amountMinorUnits: input.amountMinorUnits,
+      description: input.description,
+      customerName: input.customerName,
+      customerContact: input.customerContact,
+      idempotencyKey: `agent:${input.idempotencyKey}`,
+      fetchImpl,
+    });
+    return {
+      success: true,
+      data: {
+        paymentRequestId: record.id,
+        mode: record.mode,
+        status: record.status,
+        paymentLinkUrl: record.paymentLinkUrl,
+      },
+    };
+  } catch (err) {
+    return mapPaymentToolError(err);
+  }
 }
 
 export interface CheckPaymentStatusToolInput {

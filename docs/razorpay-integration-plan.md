@@ -75,3 +75,42 @@ OAuth (P4) and the fallback/shared work (P0–P3, P5) are independent apart from
 2. **Razorpay Technology Partner application:** your call to submit. Until then, OAuth stays "Not configured" everywhere.
 3. **Test credentials:** for a sandbox check I'd need Razorpay **test-mode** keys put in a local `.dev.vars` by you. Never live keys.
 4. **Prod:** nothing applied or deployed. The migration, env (`RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` etc.) and deploy each need your explicit approval later.
+
+## 7. Status 2026-12-01 (branch feature/razorpay-integration, local commits, not pushed)
+
+| Phase | State | Where |
+|---|---|---|
+| P0 | Done. Migration `20261203090000` applied **only** to the disposable local PostgreSQL test cluster (Docker); rollback in `docs/rollback-20261203090000-razorpay-mode-isolation.sql` | `supabase/migrations/razorpay_mode_isolation.pg.test.ts` |
+| P1 | Done. Razorpay notify off; webhook reclaim; account_id check; `createPaymentLinkRequest` | `payment-request-service.server.ts`, `payment-webhook.server.ts` |
+| P2 | Done. API-key connect; `getRazorpayApiAuth`; `/api/public/webhooks/razorpay-payments/$connectionId` | `razorpay-connection.server.ts`, `razorpay.functions.ts`, `payment-links.functions.ts` |
+| P3 | Done. Card with Test/Live rows; Payments history + create dialog; `npm run harness:razorpay` | `RazorpayCard.tsx`, `app.payments.tsx` |
+| P5 | Done. `create_payment_link` agent function, **not registered** in `ai-tools.server.ts` | `payment-tools.server.ts` |
+| P4 | Not started: waiting for approval (below) | |
+
+Decisions made while building:
+- Test and Live are separate rows, each with its own keys, webhook secret, status and payments. Payment rows are tied to their connection's tenant **and mode** by a foreign key, and mode can never change.
+- A Key ID must start with `rzp_<mode>_`, enforced in code and in the database. The docs don't state the prefixes, so a real test key should confirm them.
+- Live links need **all** of: `RAZORPAY_LIVE_PAYMENT_LINKS_ENABLED=true` (unset everywhere); for dashboard links, an owner/admin plus explicit confirmation; for agent links, the live connection chosen for agents, with confirmation.
+- AI agents use the one connection marked `use_for_agents`. If none is marked, they are refused, never switched to live. **Behaviour change:** the existing booking `request_payment` now also requires that choice. Today no business has a Razorpay connection, so nothing changes in practice.
+- Standalone links record no `payment_domain_events` (those are booking events). Their status still updates from webhooks.
+- Existing OAuth rows backfill to `oauth`/`live` (the token request never sent a `mode`).
+
+## 8. P4 proposal: OAuth changes that affect live authorization (needs approval)
+
+Changes:
+1. Token and refresh calls send a JSON body (the docs say JSON; the code sends form-encoded).
+2. Send `mode` on the token request. The connect flow takes test|live, and the row stores the mode Razorpay issued for. Use the Partner App's **development** client for test and its **production** client for live (two client id/secret pairs, so new env names).
+3. Stop sending `X-Razorpay-Account` with Bearer tokens (not documented for OAuth; the token is already scoped to the merchant).
+4. Disconnect also calls `POST https://auth.razorpay.com/revoke` for both tokens, best effort. Local credentials are cleared either way.
+5. Handle `account.app.authorization_revoked` on the shared webhook: mark that account's connections REAUTH_REQUIRED.
+6. Refresh-token rotation: refresh conditionally (compare-and-swap on the stored ciphertext). On `invalid_grant`, re-read the row before marking REAUTH, so two workers refreshing at once don't disconnect a healthy merchant.
+7. Documented defaults for the authorize/token/revoke URLs and `read_write` scope. Env overrides stay.
+
+Verification plan: unit tests with a fake `fetch` asserting the exact request bodies and headers; the existing callback/state tests; then one manual **test-mode** authorization with the development client on a local/staging redirect URI. No live authorization until Razorpay approves ClickAI as a Technology Partner and you approve.
+
+Blocked on: Technology Partner approval; dev/prod client credentials; registering the redirect URI.
+
+## 9. Before anything reaches production (each needs your approval)
+- Apply `20261203090000` to production (it is additive apart from replacing one unique constraint, dropping NOT NULL on `payment_requests.booking_id`, and the mode backfill). The rollback refuses while new-only rows exist.
+- `RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` must be set on the Worker before anyone connects keys (connect fails without it).
+- A deploy. `RAZORPAY_LIVE_PAYMENT_LINKS_ENABLED` stays unset until live use is approved.
