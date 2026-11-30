@@ -492,29 +492,23 @@ function IntegrationsPage() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             {businessesRes.data.map((business) => {
-              const razorpayConnection =
-                (razorpayConnectionsRes.data ?? []).find((c) => c.business_id === business.id) ??
-                null;
               return (
                 <RazorpayCard
                   key={business.id}
+                  businessId={business.id}
                   businessName={business.name}
-                  configured={razorpayStatusRes.data?.configured ?? false}
-                  connection={razorpayConnection}
-                  connecting={connectingRazorpayFor === business.id}
-                  onConnect={() => handleConnectRazorpay(business.id)}
-                  verifying={verifyingRazorpayId === razorpayConnection?.id}
-                  onVerify={() => razorpayConnection && handleVerifyRazorpay(razorpayConnection.id)}
-                  reconnecting={reconnectingRazorpayId === razorpayConnection?.id}
-                  onReconnect={() =>
-                    razorpayConnection
-                      ? handleReconnectRazorpay(razorpayConnection.id)
-                      : handleConnectRazorpay(business.id)
-                  }
-                  disconnecting={disconnectingRazorpayId === razorpayConnection?.id}
-                  onDisconnect={() =>
-                    razorpayConnection && handleDisconnectRazorpay(razorpayConnection.id)
-                  }
+                  oauthConfigured={razorpayStatusRes.data?.configured ?? false}
+                  connections={(razorpayConnectionsRes.data ?? []).filter(
+                    (c) => c.business_id === business.id,
+                  )}
+                  connectingOAuth={connectingRazorpayFor === business.id}
+                  onConnectOAuth={() => handleConnectRazorpay(business.id)}
+                  verifyingId={verifyingRazorpayId}
+                  onVerify={handleVerifyRazorpay}
+                  reconnectingId={reconnectingRazorpayId}
+                  onReconnectOAuth={handleReconnectRazorpay}
+                  disconnectingId={disconnectingRazorpayId}
+                  onDisconnect={handleDisconnectRazorpay}
                 />
               );
             })}
