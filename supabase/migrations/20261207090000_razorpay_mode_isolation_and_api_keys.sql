@@ -32,7 +32,7 @@
 --
 -- Additive except: the old (org, business, provider) unique is replaced by
 -- (org, business, provider, mode), and payment_requests.booking_id loses NOT
--- NULL. Rollback: docs/rollback-20261203090000-razorpay-mode-isolation.sql
+-- NULL. Rollback: docs/rollback-20261207090000-razorpay-mode-isolation.sql
 
 -- ============ 1. razorpay_connections ============
 ALTER TABLE public.razorpay_connections

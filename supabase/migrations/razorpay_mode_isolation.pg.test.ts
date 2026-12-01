@@ -14,7 +14,7 @@ import {
 } from "./pg-test-cluster.ts";
 
 /**
- * REAL-PostgreSQL coverage for 20261203090000: an existing OAuth connection
+ * REAL-PostgreSQL coverage for 20261207090000: an existing OAuth connection
  * and its payment request backfill to oauth/live; a business may hold one
  * test and one live connection; keys must match their connection's mode; a
  * payment request can point only at a connection of its own tenant and mode;
@@ -27,13 +27,13 @@ const migrationsDir = dirname(fileURLToPath(import.meta.url));
 const MIGRATION_FILES = readdirSync(migrationsDir)
   .filter((f) => /^\d{14}_.*\.sql$/.test(f))
   .sort();
-const NEW_MIGRATION = "20261203090000_razorpay_mode_isolation_and_api_keys.sql";
+const NEW_MIGRATION = "20261207090000_razorpay_mode_isolation_and_api_keys.sql";
 const ROLLBACK = join(
   migrationsDir,
   "..",
   "..",
   "docs",
-  "rollback-20261203090000-razorpay-mode-isolation.sql",
+  "rollback-20261207090000-razorpay-mode-isolation.sql",
 );
 
 const SUPABASE_STANDIN = `
