@@ -221,7 +221,9 @@ async function markWebhookEvent(
   await supabaseAdmin
     .from("payment_webhook_events")
     .update({
-      processed_at: new Date().toISOString(),
+      // Every error written here is a final answer for this event. Anything
+      // else is only finished once processRazorpayPaymentWebhook says so.
+      ...(fields.error ? { processed_at: new Date().toISOString() } : {}),
       ...(fields.paymentRequestId ? { payment_request_id: fields.paymentRequestId } : {}),
       ...(fields.eventType ? { event_type: fields.eventType } : {}),
       ...(fields.error ? { error: fields.error } : {}),
@@ -306,7 +308,16 @@ export async function processRazorpayPaymentWebhook(
   }
 
   try {
-    return await applyWebhook(supabaseAdmin, provider, input, consumers, fetchImpl);
+    const result = await applyWebhook(supabaseAdmin, provider, input, consumers, fetchImpl);
+    // Marked processed only now: a worker that dies mid-way leaves the event
+    // unprocessed, so Razorpay's retry reclaims it once the lease runs out.
+    const { error: doneError } = await supabaseAdmin
+      .from("payment_webhook_events")
+      .update({ processed_at: new Date().toISOString() })
+      .eq("provider", provider)
+      .eq("event_id", input.eventId);
+    if (doneError) throw doneError;
+    return result;
   } catch (err) {
     // Leave the event open with its error so Razorpay's retry reclaims it.
     await supabaseAdmin

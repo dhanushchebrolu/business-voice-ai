@@ -178,6 +178,8 @@ describe("processRazorpayPaymentWebhook — tenant resolution never trusts the p
       { table: "payment_webhook_events", op: "insert", result: { error: null } },
       { table: "payment_requests", op: "select.maybeSingle", result: { data: null, error: null } },
       { table: "payment_webhook_events", op: "update", result: { error: null } },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -206,6 +208,8 @@ describe("processRazorpayPaymentWebhook — amount/currency cross-check", () => 
         result: { data: BASE_PAYMENT_REQUEST, error: null },
       },
       { table: "payment_webhook_events", op: "update", result: { error: null } },
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
+      // The event is marked processed only after it was fully handled.
       { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
@@ -239,6 +243,8 @@ describe("processRazorpayPaymentWebhook — amount/currency cross-check", () => 
         result: { data: BASE_PAYMENT_REQUEST, error: null },
       },
       { table: "payment_webhook_events", op: "update", result: { error: null } },
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
+      // The event is marked processed only after it was fully handled.
       { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
@@ -296,6 +302,8 @@ describe("processRazorpayPaymentWebhook — capture happy path", () => {
           error: null,
         },
       },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -356,6 +364,8 @@ describe("processRazorpayPaymentWebhook — capture happy path", () => {
           error: null,
         },
       },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -407,6 +417,8 @@ describe("processRazorpayPaymentWebhook — concurrent-capture race (two webhook
         result: { data: null, error: null },
       },
       { table: "payment_webhook_events", op: "update", result: { error: null } },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -442,6 +454,8 @@ describe("processRazorpayPaymentWebhook — never regresses an already-captured 
         op: "select.maybeSingle",
         result: { data: alreadyCaptured, error: null },
       },
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
+      // The event is marked processed only after it was fully handled.
       { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
@@ -494,6 +508,8 @@ describe("processRazorpayPaymentWebhook — failed attempt against a still-open 
           error: null,
         },
       },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -544,6 +560,8 @@ describe("processRazorpayPaymentWebhook — link closed (expired/cancelled)", ()
           error: null,
         },
       },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -596,6 +614,8 @@ describe("processRazorpayPaymentWebhook — link closed (expired/cancelled)", ()
           error: null,
         },
       },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -628,6 +648,8 @@ describe("processRazorpayPaymentWebhook — link closed (expired/cancelled)", ()
         op: "update.select.maybeSingle",
         result: { data: null, error: null }, // lost the race: 0 rows matched .in("status",["CREATED","PENDING"])
       },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
       client,
@@ -651,6 +673,8 @@ describe("processRazorpayPaymentWebhook — malformed input", () => {
   test("throws a PaymentWebhookError (never a raw parse crash) on invalid JSON", async () => {
     const { client } = makeFakeSupabase([
       { table: "payment_webhook_events", op: "insert", result: { error: null } },
+      // The event is marked processed only after it was fully handled.
+      { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     await assert.rejects(
       () => processRazorpayPaymentWebhook(client, { rawBody: "not json", eventId: "evt-10" }, {}),

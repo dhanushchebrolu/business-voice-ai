@@ -330,6 +330,13 @@ describe("rollback", () => {
     assert.match(refused.stderr, /rollback refused/);
     rows(`DELETE FROM public.payment_requests WHERE booking_id IS NULL;
           DELETE FROM public.razorpay_connections WHERE auth_type = 'api_key';`);
+    // A lone test-mode connection still refuses: the old schema would call it live.
+    rows(`INSERT INTO public.razorpay_connections (organization_id, business_id, mode, auth_type)
+            VALUES ('${OTHER_ORG}', '${OTHER_BIZ}', 'test', 'oauth')
+            ON CONFLICT DO NOTHING;`);
+    assert.match(execSql!(rollback).stderr, /rollback refused/);
+    rows(`DELETE FROM public.payment_requests WHERE mode = 'test';
+          DELETE FROM public.razorpay_connections WHERE mode = 'test';`);
     const applied = execSql!(rollback);
     assert.equal(applied.status, 0, applied.stderr);
     assert.deepEqual(

@@ -1,13 +1,17 @@
 -- Rollback for 20261203090000_razorpay_mode_isolation_and_api_keys.sql.
 -- Refuses (and changes nothing) while any data exists that the old schema
 -- cannot hold: a business with both a test and a live connection, an
--- api_key connection, or a payment request without a booking.
+-- api_key connection, any test-mode connection or payment request, or a
+-- payment request without a booking. Roll the application code back too.
 BEGIN;
 
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.razorpay_connections GROUP BY organization_id, business_id, provider HAVING count(*) > 1)
      OR EXISTS (SELECT 1 FROM public.razorpay_connections WHERE auth_type = 'api_key')
+     -- Without the mode column the old code treats every connection and link as live.
+     OR EXISTS (SELECT 1 FROM public.razorpay_connections WHERE mode = 'test')
+     OR EXISTS (SELECT 1 FROM public.payment_requests WHERE mode = 'test')
      OR EXISTS (SELECT 1 FROM public.payment_requests WHERE booking_id IS NULL) THEN
     RAISE EXCEPTION 'rollback refused: rows exist that only the new schema can hold';
   END IF;

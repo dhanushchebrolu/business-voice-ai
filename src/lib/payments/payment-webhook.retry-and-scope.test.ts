@@ -181,3 +181,36 @@ describe("customer-payment webhook: data minimisation", () => {
     assert.deepEqual(m.tables["payment_webhook_events"]![0]!["payload"], {});
   });
 });
+
+describe("customer-payment webhook: a worker that dies mid-way", () => {
+  test("the event is not marked processed until it was fully handled, so a retry after the lease takes it over", async () => {
+    const m = db([request("pr-1", "conn-oauth", "plink_1")]);
+    // Record the ledger row at the moment the payment itself is updated.
+    let ledgerDuringUpdate: Record<string, unknown> | undefined;
+    const client = m.client as unknown as { from: (t: string) => Record<string, unknown> };
+    const from = client.from.bind(client);
+    client.from = (table: string) => {
+      const builder = from(table);
+      if (table !== "payment_requests") return builder;
+      const update = builder["update"] as (v: unknown) => unknown;
+      builder["update"] = (v: unknown) => {
+        ledgerDuringUpdate = { ...m.tables["payment_webhook_events"]![0]! };
+        return update(v);
+      };
+      return builder;
+    };
+
+    const result = await processRazorpayPaymentWebhook(
+      m.client,
+      { rawBody: paid("plink_1"), eventId: "evt_1" },
+      {},
+    );
+    assert.equal(result.outcome, "captured");
+    // Had the worker died here, the row would not say "processed": once the
+    // lease ran out, the database's reclaim would hand Razorpay's retry the event.
+    assert.equal(ledgerDuringUpdate?.["processed_at"] ?? null, null);
+    assert.equal(ledgerDuringUpdate?.["payment_request_id"], "pr-1");
+    // Fully handled: now it is processed.
+    assert.ok(m.tables["payment_webhook_events"]![0]!["processed_at"]);
+  });
+});

@@ -136,3 +136,12 @@ Legend: **[you]** = your action in Razorpay's test dashboard or your browser; **
 - `payment_webhook_events` has no retention job. Rows are now small and hold no payer data.
 
 **Dynamic pricing (2026-12-01).** A booking's payment link is always the booked service's current price (`services.price`, rupees → paise), read when the link is created (`createPaymentRequestForBooking`). A caller or AI figure is optional and only checked: if it differs from the current price, or the currency differs, the link is refused with `PRICE_CHANGED`. A booking with no service, or a service with no price, zero price or inactive, is refused with `INVALID_AMOUNT`. The service is looked up within the booking's own organization and business. Before this, the `request_payment` AI tool charged whatever amount the model passed. A link already sent keeps its price. A WhatsApp proposal quoted before a price change is refused at YES with the new price. Custom amounts exist only for dashboard links (owner/admin, ₹1 to ₹10,00,000, at most 2 decimals). There is no separate deposit or quotation amount, and the agent `create_payment_link` tool is not registered. Tests: `src/lib/payments/payment-request-service.pricing.test.ts`.
+
+## 7. Pre-merge review (PR #6)
+
+**Fixed:**
+
+- **Webhook events were marked processed before they were handled.** The ledger row got `processed_at` as soon as the payment request was matched, before the capture or close ran. A Worker that died in between left the event looking finished, so Razorpay's retries were answered "duplicate" and the payment was never recorded. Standalone links have no reconciliation to catch that. Now an event is marked processed only after it was fully handled, or when it ends in a recorded rejection. A dead worker's event is taken over by the retry once the 60 s lease runs out.
+- **Rollback accepted test-mode data.** The rollback refused only rows the old schema can't hold, but after dropping `mode` the old code treats every connection and link as live. It now also refuses while any test-mode connection or payment request exists.
+
+**Must be fixed before OAuth is switched on:** the OAuth callback trusts the signed state but not who completes it. An attacker who sends a merchant their own authorization URL could get that merchant's Razorpay account connected to the attacker's workspace, if the merchant approves the consent screen. Bind the callback to the signed-in user who started it. Google Calendar has the same pattern. API-key connections are not affected.
