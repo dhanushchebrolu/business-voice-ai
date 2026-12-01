@@ -55,6 +55,10 @@ function makeFakeSupabase(script: { table: string; op: string; result: unknown }
               filters[col] = val;
               return chain;
             },
+            is(col: string, val: unknown) {
+              filters[`is:${col}`] = val;
+              return chain;
+            },
             select: () => ({
               maybeSingle: () =>
                 Promise.resolve(
@@ -396,6 +400,12 @@ describe("processRazorpayPaymentWebhook — concurrent-capture race (two webhook
         op: "update.select.maybeSingle",
         result: { data: null, error: null }, // lost the race: 0 rows matched .in("status",["CREATED","PENDING"])
       },
+      {
+        table: "payment_requests",
+        op: "update.select.maybeSingle",
+        // Not a closed-and-never-captured request either (the winner made it CAPTURED).
+        result: { data: null, error: null },
+      },
       { table: "payment_webhook_events", op: "update", result: { error: null } },
     ]);
     const result = await processRazorpayPaymentWebhook(
@@ -452,52 +462,10 @@ describe("processRazorpayPaymentWebhook — never regresses an already-captured 
     assert.equal(captureAttempt, undefined);
   });
 
-  test("a late capture against a request already closed as EXPIRED or CANCELLED is rejected, not resurrected into CAPTURED (regression: the capture guard used to only exclude CAPTURED, letting this through)", async () => {
-    for (const closedStatus of ["EXPIRED", "CANCELLED"]) {
-      const closedRequest = { ...BASE_PAYMENT_REQUEST, status: closedStatus };
-      const { client, calls } = makeFakeSupabase([
-        { table: "payment_webhook_events", op: "insert", result: { error: null } },
-        {
-          table: "payment_requests",
-          op: "select.maybeSingle",
-          result: { data: closedRequest, error: null },
-        },
-        { table: "payment_webhook_events", op: "update", result: { error: null } },
-        {
-          table: "payment_requests",
-          op: "update.select.maybeSingle",
-          // The real conditional UPDATE's `.in("status", ["CREATED", "PENDING"])`
-          // matches zero rows for an EXPIRED/CANCELLED request — simulated here
-          // directly, matching the already-captured race-loser case exactly.
-          result: { data: null, error: null },
-        },
-        { table: "payment_webhook_events", op: "update", result: { error: null } },
-      ]);
-      const result = await processRazorpayPaymentWebhook(
-        client,
-        {
-          rawBody: razorpayLinkPaidPayload({
-            paymentLinkId: "plink_abc",
-            status: "paid",
-            amountPaid: 50000,
-            currency: "INR",
-            paymentId: "pay_late",
-          }),
-          eventId: `evt-late-capture-${closedStatus}`,
-        },
-        {},
-      );
-      assert.equal(
-        result.outcome,
-        "already_captured",
-        `a late capture against a ${closedStatus} request must be rejected, got outcome: ${result.outcome}`,
-      );
-      // No domain event, and no booking read/write — the request never
-      // transitioned, so there is nothing to confirm or notify about.
-      assert.ok(!calls.some((c) => c.table === "payment_domain_events"));
-      assert.ok(!calls.some((c) => c.table === "bookings"));
-    }
-  });
+  // Late captures against EXPIRED/CANCELLED requests are recorded and flagged
+  // (never silently dropped, never re-confirmed): see
+  // payment-webhook.late-capture.test.ts, which runs them against an
+  // in-memory database.
 });
 
 describe("processRazorpayPaymentWebhook — failed attempt against a still-open link", () => {

@@ -6,34 +6,37 @@
  * except this sweep, run periodically via the cron-authenticated route
  * (src/routes/api/public/cron/expire-payments.ts).
  *
- * RACE SAFETY (the explicit requirement: "the webhook confirming an
- * expired/cancelled booking" must never happen, and a simultaneously-
- * arriving capture must not be silently lost or double-counted):
+ * Before expiring a booking whose hold has passed, the sweep asks Razorpay
+ * about each of the booking's still-open payment links (reconciliation, so a
+ * lost webhook never makes a paid booking expire):
+ *   - paid: captured through applyVerifiedCapture (the webhook's own
+ *     verified path, amount and currency checked); the booking is left to
+ *     the capture's consumers to confirm.
+ *   - still payable: the link is cancelled at Razorpay first, so it can no
+ *     longer be paid, then the booking and request expire here. If Razorpay
+ *     refuses the cancel, the link is read again (it may have just been
+ *     paid); if it still reads unpaid, the request expires anyway and any
+ *     later payment is caught by the webhook as a flagged late capture.
+ *   - already expired/cancelled at Razorpay: expire here.
+ *   - Razorpay unreachable, credentials unusable, or an unexpected answer:
+ *     the booking is SKIPPED this run (never treated as unpaid) and the
+ *     reason is recorded on the request; a later run retries.
+ * A booking that already has a CAPTURED request is never expired: the
+ * capture's calendar consumer owns confirming it.
  *
+ * RACE SAFETY:
  *   - The booking's own transition is a single conditional UPDATE
- *     (`.eq("status", "PENDING_PAYMENT")`) — if a webhook capture already
- *     confirmed it between this sweep's SELECT and its UPDATE, this
- *     conditional UPDATE simply matches zero rows and that booking is
- *     skipped (`.select().maybeSingle()` returns null), never clobbering
- *     a real confirmation.
- *   - The payment_requests transition is likewise conditional
- *     (`.in("status", ["CREATED", "PENDING"])`) — a request the webhook
- *     already moved to CAPTURED (or FAILED/EXPIRED/CANCELLED) is left
- *     untouched.
- *   - A PAYMENT_EXPIRED domain event is only ever recorded for the exact
- *     payment_requests row(s) this sweep's own UPDATE actually affected
- *     (via `.select()` on the UPDATE itself, not a separate follow-up
- *     read) — closing the remaining race where a request could be
- *     captured in the gap between two independent reads and this sweep
- *     would otherwise announce "expired" for an already-captured payment.
- *
- * The reverse race (this sweep runs first, a capture webhook arrives a
- * moment later for the same payment) is already handled on the webhook's
- * side: payment-webhook.server.ts's capture path re-reads the booking's
- * CURRENT status right before deciding whether to emit PAYMENT_CAPTURED
- * or PAYMENT_CAPTURED_AFTER_EXPIRY — money is still recorded as captured
- * either way (payment truth is preserved), but a booking that already
- * left PENDING_PAYMENT is never silently re-confirmed.
+ *     (`.eq("status", "PENDING_PAYMENT")`), so a booking confirmed in the
+ *     meantime is never clobbered.
+ *   - The payment_requests transition is conditional
+ *     (`.in("status", ["CREATED", "PENDING"])`); a request a webhook
+ *     captured in the meantime is left untouched.
+ *   - A PAYMENT_EXPIRED domain event is only recorded for rows this sweep's
+ *     own UPDATE affected.
+ *   - A payment that lands after the request expired is recorded by the
+ *     webhook as a late capture (applyVerifiedCapture): payment id and time
+ *     stored, flagged for review, PAYMENT_CAPTURED_AFTER_EXPIRY emitted, the
+ *     booking never re-confirmed.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -43,14 +46,121 @@ import {
   dispatchPaymentDomainEvent,
   type DispatchConsumers,
 } from "./payment-events.server.ts";
+import { RazorpayPaymentProvider } from "./razorpay-payment-provider.server.ts";
+import type { PaymentRequestStatusResult } from "./payment-provider.ts";
+import { applyVerifiedCapture } from "./payment-webhook.server.ts";
 
 type Client = SupabaseClient<Database>;
+type PaymentRequestRow = Database["public"]["Tables"]["payment_requests"]["Row"];
 
 export interface ExpirePendingPaymentsResult {
   candidatesFound: number;
   bookingsExpired: number;
   paymentRequestsExpired: number;
   domainEventsDispatched: number;
+  /** Razorpay said paid: captured through the verified path instead of expiring. */
+  reconciledPaid: number;
+  /** Links cancelled at Razorpay before expiring. */
+  linksCancelled: number;
+  /** Bookings left held this run because Razorpay's answer could not be trusted or obtained. */
+  skippedUnverified: number;
+  /** Bookings left alone because a request is already CAPTURED. */
+  skippedCaptured: number;
+}
+
+function providerFor(supabaseAdmin: Client, pr: PaymentRequestRow, fetchImpl: typeof fetch) {
+  return new RazorpayPaymentProvider(
+    {
+      supabaseAdmin,
+      organizationId: pr.organization_id,
+      businessId: pr.business_id,
+      connectionId: pr.razorpay_connection_id,
+      mode: pr.mode as "test" | "live",
+      fetchImpl,
+    },
+    "CONNECTED",
+  );
+}
+
+async function noteOnRequest(supabaseAdmin: Client, id: string, message: string) {
+  await supabaseAdmin.from("payment_requests").update({ last_error: message }).eq("id", id);
+}
+
+type Reconciled = "paid" | "closed" | "unpaid" | "unverified";
+
+/**
+ * Asks Razorpay about one open request and acts on a paid answer. Returns
+ * "unverified" for anything that is not a clear answer from Razorpay.
+ */
+async function reconcileRequest(
+  supabaseAdmin: Client,
+  pr: PaymentRequestRow,
+  consumers: DispatchConsumers,
+  fetchImpl: typeof fetch,
+  result: ExpirePendingPaymentsResult,
+): Promise<Reconciled> {
+  const linkId = pr.provider_payment_link_id;
+  if (!linkId) return "unpaid"; // never reached Razorpay: nothing can have been paid
+  const provider = providerFor(supabaseAdmin, pr, fetchImpl);
+
+  const read = async (): Promise<PaymentRequestStatusResult | null> => {
+    try {
+      return await provider.getPaymentRequestStatus(linkId);
+    } catch (err) {
+      await noteOnRequest(
+        supabaseAdmin,
+        pr.id,
+        `Not expired yet: could not confirm with Razorpay (${(err as Error).message}).`,
+      );
+      return null;
+    }
+  };
+  const onPaid = async (live: PaymentRequestStatusResult): Promise<Reconciled> => {
+    const outcome = await applyVerifiedCapture(
+      supabaseAdmin,
+      pr,
+      {
+        rawStatus: live.rawStatus,
+        amountPaid: live.amountPaidMinorUnits,
+        currency: live.currency,
+        paymentId: live.providerPaymentId,
+        orderId: live.providerOrderId,
+      },
+      consumers,
+      fetchImpl,
+      (error) => noteOnRequest(supabaseAdmin, pr.id, error),
+    );
+    if (outcome.outcome === "captured" || outcome.outcome === "captured_after_close") {
+      result.reconciledPaid++;
+      return "paid";
+    }
+    // Paid at Razorpay but not verifiably ours (amount/currency mismatch):
+    // never expire it silently; leave it for review.
+    return outcome.outcome === "already_captured" ? "paid" : "unverified";
+  };
+
+  let live = await read();
+  if (!live) return "unverified";
+  if (live.rawStatus === "paid") return onPaid(live);
+  if (live.rawStatus === "expired" || live.rawStatus === "cancelled") return "closed";
+  if (live.rawStatus !== "created" && live.rawStatus !== "partially_paid") return "unverified";
+
+  try {
+    await provider.cancelPaymentRequest(linkId);
+    result.linksCancelled++;
+    return "unpaid";
+  } catch {
+    // Razorpay refused: perhaps paid a moment ago. Look again.
+    live = await read();
+    if (!live) return "unverified";
+    if (live.rawStatus === "paid") return onPaid(live);
+    // Still unpaid but not cancellable: expire here; a later payment is a
+    // flagged late capture (webhook).
+    if (["created", "partially_paid", "expired", "cancelled"].includes(live.rawStatus)) {
+      return "unpaid";
+    }
+    return "unverified";
+  }
 }
 
 export async function expirePendingPayments(
@@ -72,9 +182,33 @@ export async function expirePendingPayments(
     bookingsExpired: 0,
     paymentRequestsExpired: 0,
     domainEventsDispatched: 0,
+    reconciledPaid: 0,
+    linksCancelled: 0,
+    skippedUnverified: 0,
+    skippedCaptured: 0,
   };
 
-  for (const booking of candidates ?? []) {
+  bookings: for (const booking of candidates ?? []) {
+    const { data: requests, error: requestsError } = await supabaseAdmin
+      .from("payment_requests")
+      .select("*")
+      .eq("booking_id", booking.id)
+      .in("status", ["CREATED", "PENDING", "CAPTURED"]);
+    if (requestsError) throw requestsError;
+
+    if ((requests ?? []).some((r) => r.status === "CAPTURED")) {
+      result.skippedCaptured++;
+      continue;
+    }
+    for (const pr of requests ?? []) {
+      const reconciled = await reconcileRequest(supabaseAdmin, pr, consumers, fetchImpl, result);
+      if (reconciled === "paid") continue bookings;
+      if (reconciled === "unverified") {
+        result.skippedUnverified++;
+        continue bookings;
+      }
+    }
+
     const { data: updatedBooking, error: bookingUpdateError } = await supabaseAdmin
       .from("bookings")
       .update({ status: "PAYMENT_EXPIRED" })
@@ -83,9 +217,6 @@ export async function expirePendingPayments(
       .select("id")
       .maybeSingle();
     if (bookingUpdateError) throw bookingUpdateError;
-    // Lost the race to a concurrent webhook capture (or some other
-    // process) that already moved this booking off PENDING_PAYMENT —
-    // never overwrite whatever it transitioned to.
     if (!updatedBooking) continue;
     result.bookingsExpired++;
 
@@ -113,4 +244,51 @@ export async function expirePendingPayments(
   }
 
   return result;
+}
+
+/**
+ * Best effort, after a booking was cancelled (cancel_booking_atomic closes
+ * its open payment requests as CANCELLED in the database): cancels those
+ * links at Razorpay too, so the customer can no longer pay them. Never
+ * throws — cancelling the booking must not fail because Razorpay is
+ * unreachable. A link that cannot be cancelled (or is paid in the meantime)
+ * is caught by the webhook as a flagged late capture.
+ */
+export async function cancelProviderLinksForCancelledBooking(
+  supabaseAdmin: Client,
+  input: { organizationId: string; bookingId: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ cancelled: number; failed: number }> {
+  const outcome = { cancelled: 0, failed: 0 };
+  try {
+    const { data: requests, error } = await supabaseAdmin
+      .from("payment_requests")
+      .select("*")
+      .eq("organization_id", input.organizationId)
+      .eq("booking_id", input.bookingId)
+      .eq("status", "CANCELLED")
+      .is("captured_at", null);
+    if (error) throw error;
+    for (const pr of requests ?? []) {
+      if (!pr.provider_payment_link_id) continue;
+      try {
+        await providerFor(supabaseAdmin, pr, fetchImpl).cancelPaymentRequest(
+          pr.provider_payment_link_id,
+        );
+        outcome.cancelled++;
+      } catch (err) {
+        outcome.failed++;
+        console.warn("payment_link:cancel_at_provider_failed", {
+          paymentRequestId: pr.id,
+          message: (err as Error).message,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("payment_link:cancel_lookup_failed", {
+      bookingId: input.bookingId,
+      message: (err as Error).message,
+    });
+  }
+  return outcome;
 }

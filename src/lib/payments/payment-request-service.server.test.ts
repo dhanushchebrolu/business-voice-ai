@@ -352,3 +352,44 @@ describe("createPaymentRequestForBooking (AI booking flow)", () => {
     );
   });
 });
+
+describe("booking links stop accepting payment when the hold ends (C1) and keep the order id (H2)", () => {
+  test("expire_by is the hold's expiry; expires_at and provider_order_id are stored", async () => {
+    const hold = new Date(Date.now() + 30 * 60_000);
+    const m = db([connection("test", { use_for_agents: true })], {
+      bookings: [{ ...BOOKING, hold_expires_at: hold.toISOString() }],
+    });
+    let body: Record<string, unknown> | undefined;
+    const fetchImpl = (async (_input: unknown, init: RequestInit) => {
+      body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          id: "plink_h",
+          short_url: "https://rzp.io/i/h",
+          status: "created",
+          order_id: "order_h",
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    await createPaymentRequestForBooking(m.client, {
+      organizationId: "org-1",
+      businessId: "biz-1",
+      bookingId: "booking-1",
+      amountMinorUnits: 50000,
+      fetchImpl,
+    });
+    assert.equal(body!["expire_by"], Math.ceil(hold.getTime() / 1000));
+    const row = m.tables["payment_requests"]![0]!;
+    assert.equal(row["expires_at"], hold.toISOString());
+    assert.equal(row["provider_order_id"], "order_h");
+  });
+
+  test("dashboard links (no hold) keep Razorpay's default expiry", async () => {
+    const m = db([connection("test")]);
+    const rp = razorpay();
+    await createPaymentLinkRequest(m.client, manual({ fetchImpl: rp.fetchImpl }));
+    assert.equal("expire_by" in rp.calls[0]!.body!, false);
+    assert.equal(m.tables["payment_requests"]![0]!["expires_at"], null);
+  });
+});

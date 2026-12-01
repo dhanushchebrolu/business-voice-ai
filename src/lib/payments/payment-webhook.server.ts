@@ -1,8 +1,10 @@
 /**
- * Razorpay customer-payment webhook processing (Phase 4). Server-side
- * verification here is the ONLY thing that may ever transition
- * payment_requests.status to CAPTURED/FAILED/EXPIRED/CANCELLED — nothing
- * else in this codebase writes those values. Deliberately a SEPARATE
+ * Razorpay customer-payment webhook processing (Phase 4). Money is only
+ * ever recorded as captured through applyVerifiedCapture (below), on
+ * evidence from Razorpay itself: a signature-verified webhook, or the
+ * expiry job's authenticated read of the link (payment-expiration.server.ts),
+ * with amount and currency checked either way. The expiry job and booking
+ * cancellation close requests (EXPIRED/CANCELLED). Deliberately a SEPARATE
  * stream from ClickAI's own platform-billing webhook
  * (src/routes/api/public/webhooks/razorpay.ts): its own idempotency
  * ledger (payment_webhook_events, not webhook_events), its own signing
@@ -95,7 +97,10 @@ function parseWebhookPayload(raw: string): { eventName: string | undefined; enti
       // payment entity itself (field name unverified live — see the
       // module doc comment — read defensively rather than assumed).
       paymentLinkId: readStr(linkEntity, "id") ?? readStr(paymentEntity, "payment_link_id"),
-      orderId: readStr(orderEntity, "id") ?? readStr(paymentEntity, "order_id"),
+      orderId:
+        readStr(orderEntity, "id") ??
+        readStr(linkEntity, "order_id") ??
+        readStr(paymentEntity, "order_id"),
       paymentId: readStr(paymentEntity, "id"),
       rawStatus: readStr(linkEntity, "status") ?? readStr(paymentEntity, "status"),
       amountPaid: readNum(linkEntity, "amount_paid") ?? readNum(paymentEntity, "amount"),
@@ -177,6 +182,7 @@ export type WebhookOutcome =
   | "amount_mismatch"
   | "currency_mismatch"
   | "captured"
+  | "captured_after_close"
   | "already_captured"
   | "failed"
   | "expired"
@@ -353,88 +359,20 @@ async function applyWebhook(
   }
 
   if (mappedStatus === "CAPTURED") {
-    if (
-      entity.amountPaid !== undefined &&
-      entity.amountPaid !== paymentRequest.amount_minor_units
-    ) {
-      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
-        error: `Amount mismatch: payload reported ${entity.amountPaid}, expected ${paymentRequest.amount_minor_units}. Payment NOT captured.`,
-      });
-      return { outcome: "amount_mismatch" };
-    }
-    if (entity.currency !== undefined && entity.currency !== paymentRequest.currency) {
-      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
-        error: `Currency mismatch: payload reported ${entity.currency}, expected ${paymentRequest.currency}. Payment NOT captured.`,
-      });
-      return { outcome: "currency_mismatch" };
-    }
-
-    // Conditional on the request still being open (CREATED/PENDING)
-    // rather than an unconditional update, for two reasons:
-    //   1. Razorpay fires more than one webhook event per underlying
-    //      transaction (e.g. payment_link.paid and payment.captured/
-    //      order.paid each carry their own event_id, so the outer
-    //      payment_webhook_events dedupe does not catch them as literal
-    //      duplicates), and two such deliveries for the same capture can
-    //      be processed concurrently — both reading this row as still
-    //      PENDING before either write commits. This guard makes only the
-    //      first writer actually apply the CAPTURED transition; the loser
-    //      below is treated as already_captured, so a PaymentCaptured
-    //      domain event (and the calendar/WhatsApp/voice dispatch it
-    //      triggers) is never recorded twice for one payment.
-    //   2. A request already closed as EXPIRED or CANCELLED (the booking
-    //      it belongs to was swept by the expiration cron, or cancelled —
-    //      see 20261010140000_reschedule_payment_pending_guard_and_cancel_
-    //      closes_payment.sql) must never be resurrected into CAPTURED by
-    //      a late-arriving capture notification for the same request —
-    //      matches the EXPIRED/CANCELLED branch below's own
-    //      `.in("status", ["CREATED", "PENDING"])` guard exactly, instead
-    //      of the narrower `<> CAPTURED` this used before, which let
-    //      exactly this through.
-    const { data: capturedRow, error: captureError } = await supabaseAdmin
-      .from("payment_requests")
-      .update({
-        status: "CAPTURED",
-        provider_payment_id: entity.paymentId ?? paymentRequest.provider_payment_id,
-        captured_at: new Date().toISOString(),
-      })
-      .eq("id", paymentRequest.id)
-      .in("status", ["CREATED", "PENDING"])
-      .select("id")
-      .maybeSingle();
-    if (captureError) throw captureError;
-    if (!capturedRow) {
-      // Lost the race to a concurrent webhook delivery for the same
-      // capture, OR the request was already closed as EXPIRED/CANCELLED
-      // (booking swept or cancelled) before this capture arrived — either
-      // way, this delivery must not apply. bookingStillHeld below still
-      // distinguishes the two for the domain-event payload/outcome.
-      await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
-        error:
-          "Payment was not captured: the request is no longer open (already captured, or closed as expired/cancelled).",
-      });
-      return { outcome: "already_captured" };
-    }
-
-    if (!bookingId) return { outcome: "captured" };
-    const { data: booking, error: bookingError } = await supabaseAdmin
-      .from("bookings")
-      .select("id, status")
-      .eq("id", bookingId)
-      .maybeSingle();
-    if (bookingError) throw bookingError;
-    const bookingStillHeld = booking?.status === "PENDING_PAYMENT";
-
-    const domainEvent = await recordPaymentDomainEvent(supabaseAdmin, {
-      eventType: bookingStillHeld ? "PAYMENT_CAPTURED" : "PAYMENT_CAPTURED_AFTER_EXPIRY",
-      organizationId: paymentRequest.organization_id,
-      businessId: paymentRequest.business_id,
-      paymentRequestId: paymentRequest.id,
-      bookingId,
-      payload: { rawStatus: entity.rawStatus, amountPaid: entity.amountPaid ?? null },
-    });
-    await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
-    return { outcome: "captured", domainEvent };
+    return applyVerifiedCapture(
+      supabaseAdmin,
+      paymentRequest,
+      {
+        rawStatus: entity.rawStatus ?? "paid",
+        amountPaid: entity.amountPaid,
+        currency: entity.currency,
+        paymentId: entity.paymentId,
+        orderId: entity.orderId,
+      },
+      consumers,
+      fetchImpl,
+      (error) => markWebhookEvent(supabaseAdmin, provider, input.eventId, { error }),
+    );
   }
 
   // EXPIRED / CANCELLED — the link itself is now closed, unlike a single
@@ -473,4 +411,144 @@ async function applyWebhook(
   });
   await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
   return { outcome: "expired", domainEvent };
+}
+
+/** What Razorpay itself reported about a paid link: from a signed webhook, or an authenticated API read. */
+export interface CaptureEvidence {
+  rawStatus: string;
+  amountPaid: number | undefined;
+  currency: string | undefined;
+  paymentId: string | undefined;
+  orderId: string | undefined;
+}
+
+export const LATE_CAPTURE_NOTE =
+  "Paid after this payment was closed (booking hold expired or booking cancelled). The booking was not confirmed: review it and refund the customer in Razorpay if needed.";
+
+/**
+ * The one way a payment request records money as captured, shared by the
+ * webhook and the expiry job's reconciliation. Fails closed: without an
+ * amount and currency from Razorpay that match the request exactly, nothing
+ * is captured. Exactly one caller wins each transition (conditional
+ * updates), so concurrent deliveries and the expiry job never double-record.
+ *
+ * - Open request (CREATED/PENDING): becomes CAPTURED; PAYMENT_CAPTURED (or
+ *   PAYMENT_CAPTURED_AFTER_EXPIRY if the booking already left its hold).
+ * - Closed request (EXPIRED/CANCELLED, never captured before): money moved
+ *   anyway. The status stays closed, so the booking is never confirmed, but
+ *   the payment id, order id and capture time are stored, the request is
+ *   flagged for review in last_error and metadata.late_capture, and
+ *   PAYMENT_CAPTURED_AFTER_EXPIRY is emitted. Nothing is refunded here.
+ */
+export async function applyVerifiedCapture(
+  supabaseAdmin: Client,
+  paymentRequest: PaymentRequestRow,
+  evidence: CaptureEvidence,
+  consumers: DispatchConsumers,
+  fetchImpl: typeof fetch,
+  reject: (error: string) => Promise<void>,
+): Promise<ProcessWebhookResult> {
+  if (evidence.amountPaid !== paymentRequest.amount_minor_units) {
+    await reject(
+      `Amount not verified: Razorpay reported ${evidence.amountPaid ?? "no amount"}, expected ${paymentRequest.amount_minor_units}. Payment NOT captured.`,
+    );
+    return { outcome: "amount_mismatch" };
+  }
+  if (evidence.currency !== paymentRequest.currency) {
+    await reject(
+      `Currency not verified: Razorpay reported ${evidence.currency ?? "no currency"}, expected ${paymentRequest.currency}. Payment NOT captured.`,
+    );
+    return { outcome: "currency_mismatch" };
+  }
+
+  const capturedAt = new Date().toISOString();
+  const providerIds = {
+    provider_payment_id: evidence.paymentId ?? paymentRequest.provider_payment_id,
+    provider_order_id: paymentRequest.provider_order_id ?? evidence.orderId ?? null,
+  };
+  const { data: capturedRow, error: captureError } = await supabaseAdmin
+    .from("payment_requests")
+    .update({ status: "CAPTURED", ...providerIds, captured_at: capturedAt })
+    .eq("id", paymentRequest.id)
+    .in("status", ["CREATED", "PENDING"])
+    .select("id")
+    .maybeSingle();
+  if (captureError) throw captureError;
+
+  const bookingId = paymentRequest.booking_id;
+
+  if (!capturedRow) {
+    // Not open. If it was closed (expired/cancelled) and never captured,
+    // the customer paid a link ClickAI had already given up on: record it.
+    const metadata =
+      paymentRequest.metadata && typeof paymentRequest.metadata === "object"
+        ? (paymentRequest.metadata as Record<string, Json>)
+        : {};
+    const { data: lateRow, error: lateError } = await supabaseAdmin
+      .from("payment_requests")
+      .update({
+        ...providerIds,
+        captured_at: capturedAt,
+        last_error: LATE_CAPTURE_NOTE,
+        metadata: {
+          ...metadata,
+          late_capture: {
+            needs_review: true,
+            closed_status: paymentRequest.status,
+            amount_minor_units: evidence.amountPaid,
+            currency: evidence.currency,
+            provider_payment_id: evidence.paymentId ?? null,
+            captured_at: capturedAt,
+          },
+        },
+      })
+      .eq("id", paymentRequest.id)
+      .in("status", ["EXPIRED", "CANCELLED"])
+      .is("captured_at", null)
+      .select("id")
+      .maybeSingle();
+    if (lateError) throw lateError;
+    if (!lateRow) {
+      await reject(
+        "Payment was not captured again: the request was already captured, or its late capture was already recorded.",
+      );
+      return { outcome: "already_captured" };
+    }
+    if (!bookingId) return { outcome: "captured_after_close" };
+    const domainEvent = await recordPaymentDomainEvent(supabaseAdmin, {
+      eventType: "PAYMENT_CAPTURED_AFTER_EXPIRY",
+      organizationId: paymentRequest.organization_id,
+      businessId: paymentRequest.business_id,
+      paymentRequestId: paymentRequest.id,
+      bookingId,
+      payload: {
+        rawStatus: evidence.rawStatus,
+        amountPaid: evidence.amountPaid ?? null,
+        closedStatus: paymentRequest.status,
+        needsReview: true,
+      },
+    });
+    await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
+    return { outcome: "captured_after_close", domainEvent };
+  }
+
+  if (!bookingId) return { outcome: "captured" };
+  const { data: booking, error: bookingError } = await supabaseAdmin
+    .from("bookings")
+    .select("id, status")
+    .eq("id", bookingId)
+    .maybeSingle();
+  if (bookingError) throw bookingError;
+  const bookingStillHeld = booking?.status === "PENDING_PAYMENT";
+
+  const domainEvent = await recordPaymentDomainEvent(supabaseAdmin, {
+    eventType: bookingStillHeld ? "PAYMENT_CAPTURED" : "PAYMENT_CAPTURED_AFTER_EXPIRY",
+    organizationId: paymentRequest.organization_id,
+    businessId: paymentRequest.business_id,
+    paymentRequestId: paymentRequest.id,
+    bookingId,
+    payload: { rawStatus: evidence.rawStatus, amountPaid: evidence.amountPaid ?? null },
+  });
+  await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
+  return { outcome: "captured", domainEvent };
 }

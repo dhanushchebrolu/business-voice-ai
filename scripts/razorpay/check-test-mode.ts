@@ -1,7 +1,7 @@
 /**
  * Razorpay TEST MODE verification helper. Run by the owner, locally:
  *
- *   node --experimental-strip-types scripts/razorpay/test-mode-check.ts <command>
+ *   node --experimental-strip-types scripts/razorpay/check-test-mode.ts <command>
  *
  * Reads only `.env.razorpay-test.local` in the repo root (gitignored by
  * `*.local`):
@@ -66,7 +66,7 @@ async function main(argv: string[]) {
 
   if (command === "verify") {
     await verifyApiAccess(auth);
-    console.log(`OK   key ${keyId} accepted by Razorpay (read-only call)`);
+    console.log(`OK   rzp_test_ key (${keyId.length} chars) accepted by Razorpay (read-only call)`);
     try {
       await verifyApiAccess(basicApiAuth(keyId, "deliberately-wrong-secret"));
       console.log("FAIL a wrong secret was accepted");

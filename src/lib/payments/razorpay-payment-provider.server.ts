@@ -33,6 +33,7 @@ import { resolveRazorpayConfig } from "../razorpay/razorpay-config.server.ts";
 import {
   createPaymentLink,
   getPaymentLinkStatus,
+  cancelPaymentLink,
   mapProviderPaymentLinkStatus,
   RazorpayPaymentsApiError,
 } from "../razorpay/razorpay-payments.server.ts";
@@ -289,6 +290,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
           customerEmail: input.customerEmail,
           referenceId: input.idempotencyKey,
           notes: input.notes,
+          ...(input.expiresAt ? { expireBy: Math.ceil(input.expiresAt.getTime() / 1000) } : {}),
         },
         this.ctx.fetchImpl,
       );
@@ -296,6 +298,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
         providerPaymentLinkId: result.providerPaymentLinkId,
         paymentLinkUrl: result.paymentLinkUrl,
         status: mapProviderPaymentLinkStatus(result.rawStatus),
+        providerOrderId: result.orderId,
       };
     } catch (err) {
       throw this.mapPaymentsApiError(err, "Failed to create the payment request.");
@@ -310,9 +313,27 @@ export class RazorpayPaymentProvider implements PaymentProvider {
     const auth = await this.apiAuth(connectionId);
     try {
       const result = await getPaymentLinkStatus(auth, providerPaymentLinkId, this.ctx.fetchImpl);
-      return { status: result.status, amountPaidMinorUnits: result.amountPaidMinorUnits };
+      return {
+        status: result.status,
+        rawStatus: result.rawStatus,
+        amountPaidMinorUnits: result.amountPaidMinorUnits,
+        currency: result.currency,
+        providerOrderId: result.orderId,
+        providerPaymentId: result.paymentId,
+      };
     } catch (err) {
       throw this.mapPaymentsApiError(err, "Failed to read the payment request status.");
+    }
+  }
+
+  /** Cancels the link at Razorpay, so it can no longer be paid. Refused by Razorpay once paid. */
+  async cancelPaymentRequest(providerPaymentLinkId: string): Promise<void> {
+    const connectionId = this.requireConnectionId();
+    const auth = await this.apiAuth(connectionId);
+    try {
+      await cancelPaymentLink(auth, providerPaymentLinkId, this.ctx.fetchImpl);
+    } catch (err) {
+      throw this.mapPaymentsApiError(err, "Failed to cancel the payment request.");
     }
   }
 }

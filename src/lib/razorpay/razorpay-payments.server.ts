@@ -73,6 +73,8 @@ export interface CreatePaymentLinkInput {
   /** Sent as Razorpay's own `reference_id` where supported, and echoed in `notes` — lets a webhook be matched back to our row defensively even if reference_id isn't a real field. */
   referenceId: string;
   notes: Record<string, string>;
+  /** Unix seconds after which Razorpay stops accepting payment (Razorpay: at least 15 minutes ahead). Omitted: Razorpay's default. */
+  expireBy?: number | undefined;
 }
 
 export interface PaymentLinkResult {
@@ -80,6 +82,8 @@ export interface PaymentLinkResult {
   paymentLinkUrl: string;
   /** Raw provider status string (e.g. "created"), opaque — callers map to their own PaymentStatus via mapProviderPaymentLinkStatus(). */
   rawStatus: string;
+  /** The link's Razorpay order, when the response already carries one. Payment events name the payment's order. */
+  orderId: string | undefined;
 }
 
 export type PaymentStatus = "CREATED" | "PENDING" | "CAPTURED" | "FAILED" | "EXPIRED" | "CANCELLED";
@@ -88,6 +92,10 @@ export interface PaymentLinkStatusResult {
   status: PaymentStatus;
   rawStatus: string;
   amountPaidMinorUnits: number | undefined;
+  currency: string | undefined;
+  orderId: string | undefined;
+  /** The captured payment on the link, when Razorpay lists one. */
+  paymentId: string | undefined;
 }
 
 /**
@@ -236,6 +244,7 @@ export async function createPaymentLink(
         // and over which channel (WhatsApp, voice, dashboard) a link is sent.
         notify: { sms: false, email: false },
         notes: input.notes,
+        ...(input.expireBy !== undefined ? { expire_by: input.expireBy } : {}),
       },
     },
     fetchImpl,
@@ -251,7 +260,22 @@ export async function createPaymentLink(
       false,
     );
   }
-  return { providerPaymentLinkId: id, paymentLinkUrl: shortUrl, rawStatus: status };
+  return {
+    providerPaymentLinkId: id,
+    paymentLinkUrl: shortUrl,
+    rawStatus: status,
+    orderId: readString(body, "order_id") || undefined,
+  };
+}
+
+/** The id of the captured payment Razorpay lists on a link, if any. */
+function capturedPaymentId(body: Record<string, unknown>): string | undefined {
+  const payments = body["payments"];
+  if (!Array.isArray(payments)) return undefined;
+  for (const p of payments as Record<string, unknown>[]) {
+    if (p && readString(p, "status") === "captured") return readString(p, "payment_id");
+  }
+  return undefined;
 }
 
 /** Reads back the current status of a previously-created payment link. Read-only — never mutates provider state, safe to call for a status-check tool or reconciliation sweep. */
@@ -277,7 +301,28 @@ export async function getPaymentLinkStatus(
     status: mapProviderPaymentLinkStatus(rawStatus),
     rawStatus,
     amountPaidMinorUnits: readNumber(body, "amount_paid"),
+    currency: readString(body, "currency"),
+    orderId: readString(body, "order_id") || undefined,
+    paymentId: capturedPaymentId(body),
   };
+}
+
+/**
+ * Cancels a still-open payment link so it can no longer be paid. Razorpay
+ * refuses to cancel a link that is already paid (or closed), which surfaces
+ * as a RazorpayPaymentsApiError: callers then re-read the link's status.
+ */
+export async function cancelPaymentLink(
+  auth: RazorpayApiAuth,
+  providerPaymentLinkId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const body = await callRazorpayApi(
+    `/payment_links/${encodeURIComponent(providerPaymentLinkId)}/cancel`,
+    { method: "POST", auth },
+    fetchImpl,
+  );
+  return readString(body, "status") ?? "cancelled";
 }
 
 /**

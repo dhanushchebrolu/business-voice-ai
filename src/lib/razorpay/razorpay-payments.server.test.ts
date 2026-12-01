@@ -8,6 +8,7 @@ import {
   basicApiAuth,
   bearerApiAuth,
   verifyApiAccess,
+  cancelPaymentLink,
 } from "./razorpay-payments.server.ts";
 
 const ENV_VARS = ["RAZORPAY_PAYMENTS_API_BASE_URL"] as const;
@@ -71,7 +72,12 @@ describe("createPaymentLink", () => {
     const fetchImpl = fakeFetch(
       {
         status: 200,
-        body: { id: "plink_abc", short_url: "https://rzp.io/i/abc", status: "created" },
+        body: {
+          id: "plink_abc",
+          short_url: "https://rzp.io/i/abc",
+          status: "created",
+          order_id: "order_abc",
+        },
       },
       (_input, init) => {
         capturedInit = init as RequestInit;
@@ -86,6 +92,7 @@ describe("createPaymentLink", () => {
       providerPaymentLinkId: "plink_abc",
       paymentLinkUrl: "https://rzp.io/i/abc",
       rawStatus: "created",
+      orderId: "order_abc",
     });
     const body = JSON.parse(String(capturedInit!.body));
     assert.equal(body.amount, 50000);
@@ -94,6 +101,32 @@ describe("createPaymentLink", () => {
     assert.equal(body.notes.booking_id, "booking-abc-123");
     assert.equal(body.customer.name, "Priya Sharma");
     assert.equal(body.customer.contact, "+919876543210");
+    assert.equal("expire_by" in body, false, "no expire_by unless asked: Razorpay's default");
+  });
+
+  test("sends expire_by (unix seconds) when given; an empty order_id reads as none", async () => {
+    let body: Record<string, unknown> | undefined;
+    const fetchImpl = fakeFetch(
+      {
+        status: 200,
+        body: {
+          id: "plink_abc",
+          short_url: "https://rzp.io/i/abc",
+          status: "created",
+          order_id: "",
+        },
+      },
+      (_input, init) => {
+        body = JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>;
+      },
+    );
+    const result = await createPaymentLink(
+      bearerApiAuth("t"),
+      { ...BASE_INPUT, expireBy: 1796200000 },
+      fetchImpl,
+    );
+    assert.equal(body!["expire_by"], 1796200000);
+    assert.equal(result.orderId, undefined);
   });
 
   test("sends the access token as a Bearer header, never Basic auth (this is the OAuth-connected path, not platform billing)", async () => {
@@ -225,7 +258,19 @@ describe("getPaymentLinkStatus", () => {
   test("returns the mapped status and amount paid on success", async () => {
     const fetchImpl = fakeFetch({
       status: 200,
-      body: { id: "plink_abc", status: "paid", amount_paid: 50000 },
+      // The shape Razorpay returned for the Part A test link once paid.
+      body: {
+        id: "plink_abc",
+        status: "paid",
+        amount: 50000,
+        amount_paid: 50000,
+        currency: "INR",
+        order_id: "order_abc",
+        payments: [
+          { payment_id: "pay_failed", status: "failed", amount: 50000 },
+          { payment_id: "pay_ok", status: "captured", amount: 50000, method: "card" },
+        ],
+      },
     });
     const result = await getPaymentLinkStatus(
       bearerApiAuth("access-token-xyz"),
@@ -236,6 +281,9 @@ describe("getPaymentLinkStatus", () => {
       status: "CAPTURED",
       rawStatus: "paid",
       amountPaidMinorUnits: 50000,
+      currency: "INR",
+      orderId: "order_abc",
+      paymentId: "pay_ok",
     });
   });
 
@@ -302,6 +350,33 @@ describe("API-key auth and Razorpay's own notifications", () => {
     await assert.rejects(
       verifyApiAccess(basicApiAuth("rzp_test_Abc123", "bad"), fakeFetch({ status: 401, body: {} })),
       (err: unknown) => err instanceof RazorpayPaymentsApiError && err.status === 401,
+    );
+  });
+});
+
+describe("cancelPaymentLink", () => {
+  test("POSTs to /payment_links/{id}/cancel; Razorpay refusing (e.g. already paid) is an error, not a success", async () => {
+    const seen: { url: string; method: string | undefined }[] = [];
+    const ok = fakeFetch(
+      { status: 200, body: { id: "plink_abc", status: "cancelled" } },
+      (input, init) => {
+        seen.push({ url: String(input), method: (init as RequestInit).method });
+      },
+    );
+    assert.equal(await cancelPaymentLink(bearerApiAuth("t"), "plink_abc", ok), "cancelled");
+    assert.deepEqual(seen, [
+      { url: "https://api.razorpay.com/v1/payment_links/plink_abc/cancel", method: "POST" },
+    ]);
+    await assert.rejects(
+      cancelPaymentLink(
+        bearerApiAuth("t"),
+        "plink_abc",
+        fakeFetch({
+          status: 400,
+          body: { error: { description: "payment link is already paid" } },
+        }),
+      ),
+      RazorpayPaymentsApiError,
     );
   });
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertTestKeyId, assertLocalUrl } from "./test-mode-check.ts";
+import { assertTestKeyId, assertLocalUrl } from "./check-test-mode.ts";
 
 test("only Razorpay TEST key ids are accepted", () => {
   assert.equal(assertTestKeyId("rzp_test_Abc123"), "rzp_test_Abc123");

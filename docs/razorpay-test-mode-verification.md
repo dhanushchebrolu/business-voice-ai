@@ -71,9 +71,9 @@ The helper refuses any key id that isn't `rzp_test_…` and any app URL that isn
 Legend: **[you]** = your action in Razorpay's test dashboard or your browser; **[run]** = command run in the worktree folder (by you, or by me once you say the file is in place); expected result in *italics*. No customer details are used, Razorpay's SMS/email are off, and nothing is sent through WhatsApp.
 
 ### Part A: credentials and the Razorpay API (keys from file A)
-1. **[run]** `node --experimental-strip-types scripts/razorpay/test-mode-check.ts verify`. *`OK key rzp_test_… accepted` and `OK a wrong secret is rejected`.*
-2. **[run]** `… test-mode-check.ts create`. *`OK created plink_… status=created` plus an `https://rzp.io/…` link. ₹1, test mode.*
-3. **[run]** `… test-mode-check.ts status plink_…`. *`razorpay=created clickai=PENDING`.*
+1. **[run]** `node --experimental-strip-types scripts/razorpay/check-test-mode.ts verify`. *`OK key rzp_test_… accepted` and `OK a wrong secret is rejected`.*
+2. **[run]** `… check-test-mode.ts create`. *`OK created plink_… status=created` plus an `https://rzp.io/…` link. ₹1, test mode.*
+3. **[run]** `… check-test-mode.ts status plink_…`. *`razorpay=created clickai=PENDING`.*
 4. **[you]** Open the link and pay with one of Razorpay's **test-mode** payment methods (Razorpay docs → Test Card / UPI details). No real money moves in test mode.
 5. **[run]** `… status plink_…` again. *`razorpay=paid clickai=CAPTURED amount_paid=100`.*
 6. **[you]** In the Razorpay **test** dashboard → Payment Links, confirm the link shows Paid and that no SMS or email was sent (notify off).
@@ -96,7 +96,7 @@ Legend: **[you]** = your action in Razorpay's test dashboard or your browser; **
 14. **[you]** Double-click Create, or retry. *One link only (idempotency).*
 15. **[you]** "Check with Razorpay" on the row. *Toast: PENDING.*
 16. **[you]** Pay the link with a Razorpay test method (as step 4).
-17. **[run]** `… test-mode-check.ts webhook plink_… <connection id from step 11>`. This signs a `payment_link.paid` event built from Razorpay's real data with your webhook secret and posts it to the **local** app. *1 → 200 `captured`; 2 → 200 `duplicate`; 3 → 401.*
+17. **[run]** `… check-test-mode.ts webhook plink_… <connection id from step 11>`. This signs a `payment_link.paid` event built from Razorpay's real data with your webhook secret and posts it to the **local** app. *1 → 200 `captured`; 2 → 200 `duplicate`; 3 → 401.*
 18. **[you]** Payments page. *Row CAPTURED.* **[run]** database check: *one `payment_webhook_events` row for the event; status never regresses.*
 19. **[run]** Mode/tenant isolation spot checks against the local database:
     - a payment row with mode `live` pointing at the test connection is rejected by the FK;

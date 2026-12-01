@@ -103,7 +103,27 @@ export interface CreatePaymentLinkRequestInput {
   createdBy?: string | undefined;
   /** A dashboard user explicitly confirmed a LIVE link. */
   confirmLive?: boolean | undefined;
+  /** When Razorpay must stop accepting payment (a booking's hold). Omitted: Razorpay's default. */
+  expiresAt?: Date | undefined;
   fetchImpl?: typeof fetch;
+}
+
+/** Razorpay refuses an expire_by less than 15 minutes ahead; one more minute covers clock skew. */
+const MIN_PROVIDER_EXPIRY_MS = 16 * 60_000;
+
+/**
+ * When a booking's payment link should stop accepting payment: the hold's
+ * own expiry, or Razorpay's minimum if the hold ends sooner. A payment in
+ * that short gap after the hold is caught as a late capture (webhook).
+ */
+export function providerExpiryForHold(
+  holdExpiresAt: string | null,
+  now = Date.now(),
+): Date | undefined {
+  if (!holdExpiresAt) return undefined;
+  const hold = new Date(holdExpiresAt).getTime();
+  if (Number.isNaN(hold)) return undefined;
+  return new Date(Math.max(hold, now + MIN_PROVIDER_EXPIRY_MS));
 }
 
 export async function createPaymentLinkRequest(
@@ -214,6 +234,7 @@ export async function createPaymentLinkRequest(
         source: input.source,
         ...(input.bookingId ? { booking_id: input.bookingId } : {}),
       },
+      expiresAt: input.expiresAt,
     });
   } catch (err) {
     if (err instanceof PaymentProviderError) {
@@ -233,6 +254,8 @@ export async function createPaymentLinkRequest(
       source: input.source,
       provider: "razorpay",
       provider_payment_link_id: result.providerPaymentLinkId,
+      provider_order_id: result.providerOrderId ?? null,
+      expires_at: input.expiresAt?.toISOString() ?? null,
       amount_minor_units: input.amountMinorUnits,
       currency,
       description: input.description,
@@ -320,7 +343,9 @@ export async function createPaymentRequestForBooking(
 ): Promise<PaymentRequestRecord> {
   const { data: booking, error: bookingError } = await supabaseAdmin
     .from("bookings")
-    .select("id, organization_id, business_id, status, customer_name, customer_phone, start_at")
+    .select(
+      "id, organization_id, business_id, status, customer_name, customer_phone, start_at, hold_expires_at",
+    )
     .eq("id", input.bookingId)
     .maybeSingle();
   if (bookingError) throw bookingError;
@@ -364,6 +389,8 @@ export async function createPaymentRequestForBooking(
     customerName: booking.customer_name ?? undefined,
     customerContact: booking.customer_phone ?? undefined,
     idempotencyKey: input.idempotencyKey ?? `payment_request:${input.bookingId}`,
+    // The link stops accepting payment when the booking's hold ends.
+    expiresAt: providerExpiryForHold(booking.hold_expires_at),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
   });
 }
