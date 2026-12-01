@@ -585,6 +585,9 @@ function connectionErrorFromApi(err: unknown): RazorpayConnectionError {
   );
 }
 
+/** Shortest webhook secret accepted (ClickAI generates 32 characters). Same limit in RazorpayCard. */
+export const RAZORPAY_MIN_WEBHOOK_SECRET_LENGTH = 24;
+
 export interface ConnectRazorpayApiKeyInput {
   organizationId: string;
   businessId: string;
@@ -625,6 +628,12 @@ export async function connectRazorpayApiKey(
   if (!keySecret || !webhookSecret) {
     throw new RazorpayConnectionError(
       "The Key Secret and the webhook secret are both required.",
+      "INVALID_CREDENTIALS",
+    );
+  }
+  if (webhookSecret.length < RAZORPAY_MIN_WEBHOOK_SECRET_LENGTH) {
+    throw new RazorpayConnectionError(
+      `The webhook secret must be at least ${RAZORPAY_MIN_WEBHOOK_SECRET_LENGTH} characters. Use the one ClickAI generated.`,
       "INVALID_CREDENTIALS",
     );
   }

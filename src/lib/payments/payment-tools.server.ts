@@ -125,7 +125,8 @@ export interface RequestPaymentToolInput {
   organizationId: string;
   businessId: string;
   bookingId: string;
-  amountMinorUnits: number;
+  /** Optional check only: the booked service's current price is charged (see createPaymentRequestForBooking). */
+  amountMinorUnits?: number | undefined;
   currency?: string | undefined;
   description?: string | undefined;
 }

@@ -61,12 +61,25 @@ function world(over: { notificationsEnabled?: boolean } = {}) {
         id: "booking-1",
         organization_id: "org-1",
         business_id: "biz-1",
+        service_id: "svc-1",
         status: "PENDING_PAYMENT",
         source: "voice",
         customer_name: "Priya",
         customer_phone: "+919876543210",
         start_at: "2026-10-25T05:00:00.000Z",
         timezone: "Asia/Kolkata",
+      },
+    ],
+    // ₹500 (50000 paise): the amount this flow charges and verifies.
+    services: [
+      {
+        id: "svc-1",
+        organization_id: "org-1",
+        business_id: "biz-1",
+        name: "Cleaning",
+        price: 500,
+        currency: "INR",
+        is_active: true,
       },
     ],
     razorpay_connections: [

@@ -44,6 +44,7 @@ const BOOKING = {
   id: "booking-1",
   organization_id: "org-1",
   business_id: "biz-1",
+  service_id: "svc-1",
   status: "PENDING_PAYMENT",
   customer_name: "Priya Sharma",
   customer_phone: "+919876543210",
@@ -58,6 +59,18 @@ function db(
     tables: {
       razorpay_connections: connections,
       bookings: [{ ...BOOKING }],
+      // ₹500: the amount every booking test below expects (50000 paise).
+      services: [
+        {
+          id: "svc-1",
+          organization_id: "org-1",
+          business_id: "biz-1",
+          name: "Consultation",
+          price: 500,
+          currency: "INR",
+          is_active: true,
+        },
+      ],
       payment_requests: [],
       ...extra,
     },

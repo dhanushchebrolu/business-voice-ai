@@ -238,7 +238,8 @@ const apiKeyInputSchema = z.object({
   mode: modeSchema,
   keyId: z.string().trim().min(1).max(100),
   keySecret: z.string().trim().min(1).max(200),
-  webhookSecret: z.string().trim().min(1).max(200),
+  // Matches RAZORPAY_MIN_WEBHOOK_SECRET_LENGTH (checked again server-side).
+  webhookSecret: z.string().trim().min(24).max(200),
 });
 
 /**

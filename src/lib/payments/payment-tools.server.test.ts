@@ -183,6 +183,7 @@ describe("request_payment — default-deny permission gate", () => {
             id: "booking-1",
             organization_id: "org-1",
             business_id: "biz-1",
+            service_id: "svc-1",
             status: "PENDING_PAYMENT",
             customer_name: "Priya",
             customer_phone: "+919876543210",
@@ -192,6 +193,15 @@ describe("request_payment — default-deny permission gate", () => {
         },
       },
       { table: "payment_requests", op: "select.maybeSingle", result: { data: null, error: null } },
+      // The booked service's current price (₹500) is what gets charged.
+      {
+        table: "services",
+        op: "select.maybeSingle",
+        result: {
+          data: { id: "svc-1", name: "Consultation", price: 500, currency: "INR", is_active: true },
+          error: null,
+        },
+      },
       // The business's agent connection decides the mode.
       {
         table: "razorpay_connections",

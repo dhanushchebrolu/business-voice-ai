@@ -45,7 +45,7 @@ const input = (
   mode: "test",
   keyId: "rzp_test_Abc123",
   keySecret: "test-key-secret",
-  webhookSecret: "test-webhook-secret",
+  webhookSecret: "test-webhook-secret-0123456789",
   ...overrides,
 });
 
@@ -85,6 +85,11 @@ describe("connectRazorpayApiKey", () => {
       connectRazorpayApiKey(m.client, input({ webhookSecret: "  " }), rp.fetchImpl),
       code("INVALID_CREDENTIALS"),
     );
+    // 23 characters: one short of the minimum.
+    await assert.rejects(
+      connectRazorpayApiKey(m.client, input({ webhookSecret: "a".repeat(23) }), rp.fetchImpl),
+      code("INVALID_CREDENTIALS"),
+    );
     assert.equal(rp.calls.length, 0);
     assert.equal(m.tables["razorpay_connections"]!.length, 0);
   });
@@ -113,11 +118,14 @@ describe("connectRazorpayApiKey", () => {
     assert.equal(row["key_id"], "rzp_test_Abc123");
     assert.equal(row["connection_status"], "CONNECTED");
     const stored = JSON.stringify(row);
-    assert.doesNotMatch(stored, /test-key-secret|test-webhook-secret/);
+    assert.doesNotMatch(stored, /test-key-secret|test-webhook-secret-0123456789/);
     assert.deepEqual(JSON.parse(decryptCredential(String(row["encrypted_credentials"]))), {
       keySecret: "test-key-secret",
     });
-    assert.equal(await getConnectionWebhookSecret(m.client, connectionId), "test-webhook-secret");
+    assert.equal(
+      await getConnectionWebhookSecret(m.client, connectionId),
+      "test-webhook-secret-0123456789",
+    );
   });
 
   test("test and live connections live side by side; reconnecting one never touches the other", async () => {
@@ -130,7 +138,7 @@ describe("connectRazorpayApiKey", () => {
         mode: "live",
         keyId: "rzp_live_Xyz789",
         keySecret: "live-secret",
-        webhookSecret: "live-wh",
+        webhookSecret: "live-webhook-secret-0123456789",
       }),
       rp.fetchImpl,
     );
@@ -144,7 +152,10 @@ describe("connectRazorpayApiKey", () => {
     const rows = m.tables["razorpay_connections"]!;
     assert.equal(rows.length, 2);
     assert.equal(rows.find((r) => r["mode"] === "live")!["key_id"], "rzp_live_Xyz789");
-    assert.equal(await getConnectionWebhookSecret(m.client, live.connectionId), "live-wh");
+    assert.equal(
+      await getConnectionWebhookSecret(m.client, live.connectionId),
+      "live-webhook-secret-0123456789",
+    );
   });
 });
 

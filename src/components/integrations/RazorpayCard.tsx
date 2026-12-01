@@ -70,6 +70,8 @@ export const RAZORPAY_WEBHOOK_EVENTS = [
   "payment_link.expired",
   "payment_link.cancelled",
   "payment.failed",
+  "refund.processed",
+  "refund.failed",
 ] as const;
 
 export function razorpayWebhookUrl(origin: string, connectionId: string): string {
@@ -468,8 +470,10 @@ function ApiKeyDialog({
   const label = mode === "live" ? "Live" : "Test";
   const prefix = `rzp_${mode}_`;
   const keyLooksRight = keyId.trim().startsWith(prefix);
+  // Same minimum as RAZORPAY_MIN_WEBHOOK_SECRET_LENGTH on the server.
+  const secretLongEnough = webhookSecret.trim().length >= 24;
   const canSave =
-    keyLooksRight && keySecret.trim() && webhookSecret.trim() && (mode === "test" || confirmLive);
+    keyLooksRight && keySecret.trim() && secretLongEnough && (mode === "test" || confirmLive);
 
   async function save() {
     setSaving(true);
@@ -544,6 +548,9 @@ function ApiKeyDialog({
               Copy this now: you will paste it into the Razorpay webhook after connecting. ClickAI
               will not show it again.
             </p>
+            {!secretLongEnough && (
+              <p className="text-xs text-destructive">Use at least 24 characters.</p>
+            )}
           </div>
           {mode === "live" && (
             <label className="flex items-start gap-2 text-sm">

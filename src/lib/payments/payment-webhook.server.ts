@@ -58,6 +58,11 @@ interface ParsedEntity {
   rawStatus: string | undefined;
   amountPaid: number | undefined;
   currency: string | undefined;
+  /** Refund events only: the refund itself, and the payment's running refund totals. */
+  refundId: string | undefined;
+  refundStatus: string | undefined;
+  amountRefunded: number | undefined;
+  paymentRefundStatus: string | undefined;
 }
 
 function readStr(obj: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -86,6 +91,8 @@ function parseWebhookPayload(raw: string): { eventName: string | undefined; enti
     ?.entity;
   const orderEntity = (payload["order"] as { entity?: Record<string, unknown> } | undefined)
     ?.entity;
+  const refundEntity = (payload["refund"] as { entity?: Record<string, unknown> } | undefined)
+    ?.entity;
 
   return {
     eventName,
@@ -101,12 +108,66 @@ function parseWebhookPayload(raw: string): { eventName: string | undefined; enti
         readStr(orderEntity, "id") ??
         readStr(linkEntity, "order_id") ??
         readStr(paymentEntity, "order_id"),
-      paymentId: readStr(paymentEntity, "id"),
+      paymentId: readStr(paymentEntity, "id") ?? readStr(refundEntity, "payment_id"),
       rawStatus: readStr(linkEntity, "status") ?? readStr(paymentEntity, "status"),
       amountPaid: readNum(linkEntity, "amount_paid") ?? readNum(paymentEntity, "amount"),
       currency: readStr(linkEntity, "currency") ?? readStr(paymentEntity, "currency"),
+      refundId: readStr(refundEntity, "id"),
+      refundStatus: readStr(refundEntity, "status"),
+      amountRefunded: readNum(paymentEntity, "amount_refunded"),
+      paymentRefundStatus: readStr(paymentEntity, "refund_status"),
     },
   };
+}
+
+/** Entity fields worth keeping for audit: identifiers, statuses and amounts. */
+const STORED_ENTITY_FIELDS = [
+  "id",
+  "entity",
+  "status",
+  "amount",
+  "amount_paid",
+  "amount_refunded",
+  "refund_status",
+  "currency",
+  "order_id",
+  "payment_id",
+  "payment_link_id",
+  "reference_id",
+  "error_code",
+  "error_reason",
+  "created_at",
+] as const;
+
+/**
+ * What the webhook ledger stores: event name, ids, statuses and amounts only.
+ * Razorpay payloads also carry the payer's email, phone, VPA, card details and
+ * notes; processing reads the signed raw body, so none of that is ever kept.
+ */
+export function minimizeWebhookPayload(parsed: unknown): Json {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const body = parsed as Record<string, unknown>;
+  const out: Record<string, Json> = {};
+  for (const key of ["event", "account_id", "created_at"] as const) {
+    const v = body[key];
+    if (typeof v === "string" || typeof v === "number") out[key] = v;
+  }
+  const payload = body["payload"];
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const kept: Record<string, Json> = {};
+    for (const [name, wrapper] of Object.entries(payload as Record<string, unknown>)) {
+      const entity = (wrapper as { entity?: unknown } | null)?.entity;
+      if (!entity || typeof entity !== "object" || Array.isArray(entity)) continue;
+      const fields: Record<string, Json> = {};
+      for (const f of STORED_ENTITY_FIELDS) {
+        const v = (entity as Record<string, unknown>)[f];
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") fields[f] = v;
+      }
+      kept[name] = { entity: fields };
+    }
+    out["payload"] = kept;
+  }
+  return out;
 }
 
 export class PaymentWebhookError extends Error {
@@ -186,6 +247,7 @@ export type WebhookOutcome =
   | "already_captured"
   | "failed"
   | "expired"
+  | "refund_recorded"
   | "ignored";
 
 export interface ProcessWebhookResult {
@@ -228,7 +290,7 @@ export async function processRazorpayPaymentWebhook(
   const { error: dedupeError } = await supabaseAdmin.from("payment_webhook_events").insert({
     provider,
     event_id: input.eventId,
-    payload: parsedForStorage as Json,
+    payload: minimizeWebhookPayload(parsedForStorage),
   });
   if (dedupeError) {
     if (dedupeError.code !== "23505") throw dedupeError;
@@ -322,6 +384,15 @@ async function applyWebhook(
   // their status still updates below, but no domain event is recorded.
   const bookingId = paymentRequest.booking_id;
 
+  // Refunds never change the request's status (and never capture it: a
+  // refund payload's payment is "captured"/"refunded"). They are recorded
+  // for the merchant to see. Checked before anything else for that reason.
+  if (eventName?.startsWith("refund.")) {
+    return recordRefund(supabaseAdmin, paymentRequest, eventName, entity, (error) =>
+      markWebhookEvent(supabaseAdmin, provider, input.eventId, { error }),
+    );
+  }
+
   // A captured payment is never regressed by any later event on this
   // request, regardless of what that later event claims.
   if (paymentRequest.status === "CAPTURED") {
@@ -411,6 +482,68 @@ async function applyWebhook(
   });
   await dispatchPaymentDomainEvent(supabaseAdmin, domainEvent, consumers, fetchImpl);
   return { outcome: "expired", domainEvent };
+}
+
+function formatMinor(amount: number, currency: string): string {
+  return `${currency} ${(amount / 100).toFixed(2)}`;
+}
+
+/**
+ * Records a refund.* event on the request: metadata.refund (running total,
+ * last refund) and a note the Payments page shows. Status is unchanged. The
+ * refunded total only grows, so out-of-order deliveries never shrink it.
+ */
+async function recordRefund(
+  supabaseAdmin: Client,
+  paymentRequest: PaymentRequestRow,
+  eventName: string,
+  entity: ParsedEntity,
+  reject: (error: string) => Promise<void>,
+): Promise<ProcessWebhookResult> {
+  if (entity.currency && entity.currency !== paymentRequest.currency) {
+    await reject(
+      `Refund currency ${entity.currency} does not match ${paymentRequest.currency}; not recorded.`,
+    );
+    return { outcome: "currency_mismatch" };
+  }
+  const metadata =
+    paymentRequest.metadata && typeof paymentRequest.metadata === "object"
+      ? (paymentRequest.metadata as Record<string, Json>)
+      : {};
+  const previous = (metadata["refund"] ?? {}) as Record<string, Json>;
+  const previousTotal =
+    typeof previous["amount_refunded_minor_units"] === "number"
+      ? previous["amount_refunded_minor_units"]
+      : 0;
+  const total = Math.max(previousTotal, entity.amountRefunded ?? 0);
+  const full = total >= paymentRequest.amount_minor_units;
+
+  let note: string | null = paymentRequest.last_error;
+  if (total > 0) {
+    note = `Refunded ${formatMinor(total, paymentRequest.currency)} of ${formatMinor(paymentRequest.amount_minor_units, paymentRequest.currency)} in Razorpay (${full ? "full" : "partial"} refund).`;
+  } else if (eventName === "refund.failed") {
+    note = "A refund failed in Razorpay. Check the payment in the Razorpay dashboard.";
+  }
+
+  const { error } = await supabaseAdmin
+    .from("payment_requests")
+    .update({
+      last_error: note,
+      metadata: {
+        ...metadata,
+        refund: {
+          amount_refunded_minor_units: total,
+          refund_status: total > 0 ? (full ? "full" : "partial") : null,
+          last_refund_id: entity.refundId ?? null,
+          last_refund_status: entity.refundStatus ?? null,
+          last_event: eventName,
+          updated_at: new Date().toISOString(),
+        },
+      },
+    })
+    .eq("id", paymentRequest.id);
+  if (error) throw error;
+  return { outcome: "refund_recorded" };
 }
 
 /** What Razorpay itself reported about a paid link: from a signed webhook, or an authenticated API read. */

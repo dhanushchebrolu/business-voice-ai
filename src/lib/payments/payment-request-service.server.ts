@@ -29,6 +29,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { RazorpayPaymentProvider } from "./razorpay-payment-provider.server.ts";
 import { PaymentProviderError, type PaymentStatus } from "./payment-provider.ts";
 import type { RazorpayMode } from "../razorpay/razorpay-connection.server.ts";
+import { paymentAmountMinorUnits } from "./payment-policy.ts";
 
 type Client = SupabaseClient<Database>;
 type PaymentRequestRow = Database["public"]["Tables"]["payment_requests"]["Row"];
@@ -329,7 +330,11 @@ export interface CreatePaymentRequestForBookingInput {
   organizationId: string;
   businessId: string;
   bookingId: string;
-  amountMinorUnits: number;
+  /**
+   * Optional and never trusted: the booked service's current price is
+   * charged. A figure that differs from it is refused (PRICE_CHANGED).
+   */
+  amountMinorUnits?: number | undefined;
   currency?: string | undefined;
   description?: string | undefined;
   idempotencyKey?: string | undefined;
@@ -344,7 +349,7 @@ export async function createPaymentRequestForBooking(
   const { data: booking, error: bookingError } = await supabaseAdmin
     .from("bookings")
     .select(
-      "id, organization_id, business_id, status, customer_name, customer_phone, start_at, hold_expires_at",
+      "id, organization_id, business_id, service_id, status, customer_name, customer_phone, start_at, hold_expires_at",
     )
     .eq("id", input.bookingId)
     .maybeSingle();
@@ -369,6 +374,42 @@ export async function createPaymentRequestForBooking(
   const existing = await findActiveBookingRequest(supabaseAdmin, input.bookingId);
   if (existing) return toRecord(existing);
 
+  // The price is the booked service's, read now (never cached, never the
+  // model's or a caller's figure), from this tenant's own service only.
+  if (!booking.service_id) {
+    throw new PaymentRequestError(
+      "This booking has no service, so there is no price to charge.",
+      "INVALID_AMOUNT",
+    );
+  }
+  const { data: service, error: serviceError } = await supabaseAdmin
+    .from("services")
+    .select("id, name, price, currency, is_active")
+    .eq("id", booking.service_id)
+    .eq("organization_id", input.organizationId)
+    .eq("business_id", input.businessId)
+    .maybeSingle();
+  if (serviceError) throw serviceError;
+  if (!service || !service.is_active || service.price == null || service.price <= 0) {
+    throw new PaymentRequestError(
+      "This booking's service has no price set, so no payment link can be created.",
+      "INVALID_AMOUNT",
+    );
+  }
+  const amountMinorUnits = paymentAmountMinorUnits(Number(service.price));
+  if (input.amountMinorUnits !== undefined && input.amountMinorUnits !== amountMinorUnits) {
+    throw new PaymentRequestError(
+      `The price of ${service.name} is now ${service.currency} ${(amountMinorUnits / 100).toFixed(2)}. Tell the customer the current price; no link was created.`,
+      "PRICE_CHANGED",
+    );
+  }
+  if (input.currency !== undefined && input.currency !== service.currency) {
+    throw new PaymentRequestError(
+      `${service.name} is priced in ${service.currency}; no link was created.`,
+      "PRICE_CHANGED",
+    );
+  }
+
   const mode = await resolveAgentPaymentMode(supabaseAdmin, input.organizationId, input.businessId);
   if (!mode) {
     throw new PaymentRequestError(
@@ -383,9 +424,9 @@ export async function createPaymentRequestForBooking(
     mode,
     source: "booking",
     bookingId: input.bookingId,
-    amountMinorUnits: input.amountMinorUnits,
-    currency: input.currency,
-    description: input.description ?? `Payment for booking on ${booking.start_at}`,
+    amountMinorUnits,
+    currency: service.currency,
+    description: input.description ?? `${service.name}, booking on ${booking.start_at}`,
     customerName: booking.customer_name ?? undefined,
     customerContact: booking.customer_phone ?? undefined,
     idempotencyKey: input.idempotencyKey ?? `payment_request:${input.bookingId}`,
