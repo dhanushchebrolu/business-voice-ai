@@ -9,8 +9,9 @@ import { createFileRoute } from "@tanstack/react-router";
  *   - processing is scoped to this connection's own payment requests, and to
  *     its own idempotency namespace, so one merchant can never move (or
  *     pre-empt) another merchant's payment.
- * An unknown connection, or one without a webhook secret, gets the same 404
- * as a malformed id: the route reveals nothing about which ids exist.
+ * A malformed id, an unknown connection, one without a webhook secret and a
+ * bad signature all get the same 401, so the route never reveals which
+ * connection ids exist.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -19,7 +20,8 @@ export const Route = createFileRoute("/api/public/webhooks/razorpay-payments/$co
     handlers: {
       POST: async ({ request, params }) => {
         const connectionId = params.connectionId;
-        if (!UUID.test(connectionId)) return new Response("Not found", { status: 404 });
+        const rejected = () => new Response("Invalid signature", { status: 401 });
+        if (!UUID.test(connectionId)) return rejected();
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const { getConnectionWebhookSecret } =
@@ -29,13 +31,11 @@ export const Route = createFileRoute("/api/public/webhooks/razorpay-payments/$co
         const { verifySignature } = await import("@/lib/razorpay.server");
 
         const secret = await getConnectionWebhookSecret(supabaseAdmin, connectionId);
-        if (!secret) return new Response("Not found", { status: 404 });
+        if (!secret) return rejected();
 
         const raw = await request.text();
         const signature = request.headers.get("x-razorpay-signature") ?? "";
-        if (!signature || !verifySignature(raw, signature, secret)) {
-          return new Response("Invalid signature", { status: 401 });
-        }
+        if (!signature || !verifySignature(raw, signature, secret)) return rejected();
 
         const eventId = request.headers.get("x-razorpay-event-id") ?? "";
         if (!eventId) return new Response("Missing event id", { status: 400 });

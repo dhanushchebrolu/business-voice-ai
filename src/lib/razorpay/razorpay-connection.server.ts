@@ -136,6 +136,7 @@ export async function completeRazorpayOAuth(
     );
   }
 
+  const previous = await readModeConnection(supabaseAdmin, input);
   const encrypted = encryptCredential(
     JSON.stringify({
       accessToken: tokens.accessToken,
@@ -156,6 +157,12 @@ export async function completeRazorpayOAuth(
         auth_type: "oauth",
         key_id: null,
         encrypted_webhook_secret: null,
+        // Re-authorizing the same account keeps the AI-agent choice; any other
+        // account (or a switch from API keys) must be chosen for agents again.
+        use_for_agents:
+          previous?.auth_type === "oauth" && previous.razorpay_account_id === accountId
+            ? previous.use_for_agents
+            : false,
         connection_status: "CONNECTED",
         merchant_status: merchant?.status ?? null,
         razorpay_account_id: accountId,
@@ -273,6 +280,23 @@ export async function markRazorpayAuthorizationRevoked(
     .select("id");
   if (error) throw error;
   return data?.length ?? 0;
+}
+
+/** The business's existing connection of this mode, if any: what a new connect replaces. */
+async function readModeConnection(
+  supabaseAdmin: Client,
+  input: { organizationId: string; businessId: string; mode: RazorpayMode },
+) {
+  const { data, error } = await supabaseAdmin
+    .from("razorpay_connections")
+    .select("auth_type, key_id, razorpay_account_id, use_for_agents")
+    .eq("organization_id", input.organizationId)
+    .eq("business_id", input.businessId)
+    .eq("provider", "razorpay")
+    .eq("mode", input.mode)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
 }
 
 const REREAD_ATTEMPTS = 3;
@@ -429,6 +453,9 @@ async function getValidAccessToken(
         } satisfies StoredCredentials),
       ),
       token_expires_at: new Date(Date.now() + tokens.expiresInSeconds * 1000).toISOString(),
+      // A concurrent worker may have marked REAUTH_REQUIRED from the same
+      // credentials before this refresh landed; they are valid again now.
+      connection_status: "CONNECTED",
       last_error: null,
     })
     .eq("id", connectionId)
@@ -609,6 +636,7 @@ export async function connectRazorpayApiKey(
   }
 
   const now = new Date().toISOString();
+  const previous = await readModeConnection(supabaseAdmin, input);
   const { data, error } = await supabaseAdmin
     .from("razorpay_connections")
     .upsert(
@@ -619,6 +647,19 @@ export async function connectRazorpayApiKey(
         mode: input.mode,
         auth_type: "api_key",
         key_id: keyId,
+        // Same key id: same account, keep the AI-agent choice. A different key
+        // (or a switch from OAuth) must be chosen for agents again, and no
+        // identity of a previous connection is carried over.
+        use_for_agents:
+          previous?.auth_type === "api_key" && previous.key_id === keyId
+            ? previous.use_for_agents
+            : false,
+        razorpay_account_id: null,
+        merchant_status: null,
+        business_name: null,
+        display_name: null,
+        email: null,
+        phone: null,
         encrypted_credentials: encryptCredential(
           JSON.stringify({ keySecret } satisfies StoredApiKeyCredentials),
         ),

@@ -128,6 +128,12 @@ function unchangedRereads(encrypted: string) {
 describe("completeRazorpayOAuth", () => {
   test("exchanges the code and stores an encrypted credential with CONNECTED status", async () => {
     const { client, calls } = makeFakeSupabase([
+      // No earlier connection of this mode.
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: { data: null, error: null },
+      },
       {
         table: "razorpay_connections",
         op: "upsert.single",
@@ -153,7 +159,7 @@ describe("completeRazorpayOAuth", () => {
     );
 
     assert.deepEqual(result, { connectionId: "conn-1" });
-    const upsertCall = calls[0]!;
+    const upsertCall = calls.find((c) => c.op === "upsert.single")!;
     const payload = upsertCall.args[0] as Record<string, unknown>;
     assert.equal(payload["connection_status"], "CONNECTED");
     assert.equal(payload["razorpay_account_id"], "acc_ABC123");

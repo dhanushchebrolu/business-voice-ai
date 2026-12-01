@@ -97,8 +97,11 @@ describe("per-connection (API-key) route", () => {
     assert.match(connCode, /\{ rawBody: raw, eventId, connectionId \}/);
   });
 
-  test("an unknown connection and a malformed id look the same (404), and nothing secret is logged", () => {
-    assert.equal(connCode.match(/new Response\("Not found", \{ status: 404 \}\)/g)?.length, 2);
+  test("a malformed id, an unknown connection and a bad signature all get the same 401, and nothing secret is logged", () => {
+    assert.doesNotMatch(connCode, /status: 404/);
+    assert.match(connCode, /if \(!UUID\.test\(connectionId\)\) return rejected\(\);/);
+    assert.match(connCode, /if \(!secret\) return rejected\(\);/);
+    assert.match(connCode, /verifySignature\(raw, signature, secret\)\) return rejected\(\);/);
     assert.doesNotMatch(connCode, /console\.(log|error)\([^)]*\b(raw|signature|secret)\b/);
   });
 

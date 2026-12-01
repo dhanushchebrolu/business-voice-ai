@@ -208,7 +208,8 @@ export const disconnectRazorpayConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { connectionId: unknown }) => connectionIdInputSchema.parse(input))
   .handler(async ({ data, context }) => {
-    const organizationId = await resolveOrgId(context);
+    // Disconnecting deletes the credentials and revokes access at Razorpay.
+    const organizationId = await resolveAdminOrgId(context);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { disconnectRazorpayConnection: disconnect } =
       await import("@/lib/razorpay/razorpay-connection.server");

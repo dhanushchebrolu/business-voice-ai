@@ -148,6 +148,8 @@ async function markWebhookEvent(
     paymentRequestId?: string | undefined;
     eventType?: string | undefined;
     error?: string | undefined;
+    /** Drop the stored payload (customer data of a payment that is not ClickAI's). */
+    dropPayload?: boolean | undefined;
   },
 ): Promise<void> {
   await supabaseAdmin
@@ -157,6 +159,7 @@ async function markWebhookEvent(
       ...(fields.paymentRequestId ? { payment_request_id: fields.paymentRequestId } : {}),
       ...(fields.eventType ? { event_type: fields.eventType } : {}),
       ...(fields.error ? { error: fields.error } : {}),
+      ...(fields.dropPayload ? { payload: {} } : {}),
     })
     .eq("provider", provider)
     .eq("event_id", eventId);
@@ -277,9 +280,12 @@ async function applyWebhook(
 
   const paymentRequest = await resolvePaymentRequest(supabaseAdmin, entity, input.connectionId);
   if (!paymentRequest) {
+    // A merchant's webhook also reports payments ClickAI did not create
+    // (their own links, their own customers): keep none of that data.
     await markWebhookEvent(supabaseAdmin, provider, input.eventId, {
       eventType: eventName,
       error: "No matching payment_requests row for any identifier in this payload.",
+      dropPayload: true,
     });
     return { outcome: "no_matching_request" };
   }

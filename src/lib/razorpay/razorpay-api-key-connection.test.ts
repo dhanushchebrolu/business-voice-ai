@@ -213,3 +213,31 @@ describe("verifyRazorpayConnection (API key)", () => {
     assert.deepEqual(healthy, { status: "CONNECTED" });
   });
 });
+
+describe("replacing a connection never inherits another account's approval or identity", () => {
+  test("same key id keeps the AI-agent choice; a different key, or a switch from OAuth, resets it and clears identity", async () => {
+    const m = memorySupabase({ tables: { razorpay_connections: [] } });
+    const rp = razorpay();
+    await connectRazorpayApiKey(m.client, input(), rp.fetchImpl);
+    const row = () => m.tables["razorpay_connections"]![0]!;
+    row()["use_for_agents"] = true;
+
+    await connectRazorpayApiKey(m.client, input({ keySecret: "rotated-secret" }), rp.fetchImpl);
+    assert.equal(row()["use_for_agents"], true, "same key id: same account");
+
+    await connectRazorpayApiKey(m.client, input({ keyId: "rzp_test_Other999" }), rp.fetchImpl);
+    assert.equal(row()["use_for_agents"], false, "different key: must be chosen again");
+
+    Object.assign(row(), {
+      auth_type: "oauth",
+      key_id: null,
+      razorpay_account_id: "acc_old",
+      business_name: "Old Merchant",
+      use_for_agents: true,
+    });
+    await connectRazorpayApiKey(m.client, input(), rp.fetchImpl);
+    assert.equal(row()["use_for_agents"], false);
+    assert.equal(row()["razorpay_account_id"], null, "no stale OAuth identity");
+    assert.equal(row()["business_name"], null);
+  });
+});

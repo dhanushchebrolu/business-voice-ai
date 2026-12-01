@@ -166,6 +166,12 @@ describe("RazorpayPaymentProvider connection-less operations", () => {
 describe("RazorpayPaymentProvider.connect", () => {
   test("completes OAuth, updates status to CONNECTED, and returns merchant details", async () => {
     const { client } = makeFakeSupabase([
+      // No earlier connection of this mode.
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: { data: null, error: null },
+      },
       {
         table: "razorpay_connections",
         op: "upsert.single",

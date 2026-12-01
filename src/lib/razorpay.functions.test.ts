@@ -148,3 +148,11 @@ describe("API-key connections and the agent connection", () => {
     );
   });
 });
+
+describe("review fixes", () => {
+  test("disconnect (deletes credentials, revokes at Razorpay) is owner/admin only", () => {
+    const start = code.indexOf("export const disconnectRazorpayConnection");
+    const end = code.indexOf("export const", start + 10);
+    assert.match(code.slice(start, end), /await resolveAdminOrgId\(context\)/);
+  });
+});

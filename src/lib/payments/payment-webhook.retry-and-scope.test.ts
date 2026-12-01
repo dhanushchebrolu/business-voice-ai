@@ -168,3 +168,16 @@ describe("customer-payment webhook: tenant scope", () => {
     assert.equal(m.tables["payment_requests"]![0]!["status"], "CAPTURED");
   });
 });
+
+describe("customer-payment webhook: data minimisation", () => {
+  test("an event matching none of our links keeps no payload", async () => {
+    const m = db([request("pr-1", "conn-key-A", "plink_1")]);
+    const result = await processRazorpayPaymentWebhook(
+      m.client,
+      { rawBody: paid("plink_merchants_own"), eventId: "evt_1", connectionId: "conn-key-A" },
+      {},
+    );
+    assert.equal(result.outcome, "no_matching_request");
+    assert.deepEqual(m.tables["payment_webhook_events"]![0]!["payload"], {});
+  });
+});

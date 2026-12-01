@@ -172,3 +172,15 @@ describe("input validation", () => {
     assert.throws(() => encryptCredential(""), CredentialCryptoError);
   });
 });
+
+describe("auth tag length", () => {
+  test("a truncated auth tag is rejected, not accepted as a weaker tag", () => {
+    const { iv, tag, ciphertext } = splitStored(encryptCredential("token-with-full-tag"));
+    // The first 4 bytes of a genuine tag: GCM would accept this without a fixed tag length.
+    const short = Buffer.from(tag, "base64").subarray(0, 4).toString("base64");
+    assert.throws(
+      () => decryptCredential(joinStored(iv, short, ciphertext)),
+      CredentialCryptoError,
+    );
+  });
+});

@@ -58,6 +58,7 @@ function oauthRow(overrides: Record<string, unknown> = {}) {
     id: "conn-1",
     organization_id: "org-1",
     business_id: "biz-1",
+    provider: "razorpay",
     mode: "live",
     auth_type: "oauth",
     connection_status: "CONNECTED",
@@ -331,5 +332,50 @@ describe("account.app.authorization_revoked", () => {
     assert.ok(
       m.tables["razorpay_connections"]!.every((r) => r["connection_status"] === "CONNECTED"),
     );
+  });
+});
+
+describe("review fixes", () => {
+  test("re-authorizing the same account keeps the AI-agent choice; another account resets it", async () => {
+    const m = memorySupabase({ tables: { razorpay_connections: [oauthRow()] } });
+    const answer = (accountId: string) =>
+      razorpayAuth(() => ({
+        status: 200,
+        body: {
+          access_token: "a",
+          refresh_token: "r",
+          expires_in: 3600,
+          razorpay_account_id: accountId,
+        },
+      })).fetchImpl;
+    const connect = (accountId: string) =>
+      completeRazorpayOAuth(
+        m.client,
+        { organizationId: "org-1", businessId: "biz-1", mode: "live", code: "c" },
+        answer(accountId),
+      );
+    await connect("acc_A");
+    assert.equal(m.tables["razorpay_connections"]![0]!["use_for_agents"], true);
+    await connect("acc_OTHER");
+    assert.equal(m.tables["razorpay_connections"]![0]!["use_for_agents"], false);
+    assert.equal(m.tables["razorpay_connections"]![0]!["razorpay_account_id"], "acc_OTHER");
+    assert.equal(m.tables["razorpay_connections"]!.length, 1, "replaced, not duplicated");
+  });
+
+  test("a refresh that lands after a concurrent worker marked REAUTH_REQUIRED restores CONNECTED", async () => {
+    const m = memorySupabase({ tables: { razorpay_connections: [oauthRow()] } });
+    const rp = razorpayAuth(() => {
+      // Meanwhile another worker, whose refresh with the same token failed,
+      // marked the connection REAUTH_REQUIRED (credentials unchanged).
+      m.tables["razorpay_connections"]![0]!["connection_status"] = "REAUTH_REQUIRED";
+      return {
+        status: 200,
+        body: { access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600 },
+      };
+    });
+    assert.equal(await getValidRazorpayAccessToken(m.client, "conn-1", rp.fetchImpl), "access-2");
+    const row = m.tables["razorpay_connections"]![0]!;
+    assert.equal(row["connection_status"], "CONNECTED");
+    assert.deepEqual(stored(row), { accessToken: "access-2", refreshToken: "refresh-2" });
   });
 });
