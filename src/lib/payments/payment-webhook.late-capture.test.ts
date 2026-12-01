@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { processRazorpayPaymentWebhook, LATE_CAPTURE_NOTE } from "./payment-webhook.server.ts";
 import { memorySupabase } from "./memory-supabase.test-helper.ts";
 
-/** Mirrors public.reclaim_payment_webhook_event (20261203090000), without the lease clock. */
+/** Mirrors public.reclaim_payment_webhook_event (20261207090000), without the lease clock. */
 function reclaim(args: Record<string, unknown>, tables: Record<string, Record<string, unknown>[]>) {
   const row = (tables["payment_webhook_events"] ?? []).find(
     (r) => r["provider"] === args["_provider"] && r["event_id"] === args["_event_id"],

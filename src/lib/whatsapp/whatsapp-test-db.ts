@@ -398,7 +398,7 @@ export function createFakeDb(seed: Record<string, Row[]> = {}, options: FakeDbOp
     return { data: null, error: null };
   }
 
-  /** Mirrors public.reclaim_payment_webhook_event (20261203090000), minus the lease clock: an unfinished event without an error is always in progress here. */
+  /** Mirrors public.reclaim_payment_webhook_event (20261207090000), minus the lease clock: an unfinished event without an error is always in progress here. */
   function reclaimPaymentWebhookEvent(args: Record<string, unknown>): Result {
     const row = table("payment_webhook_events").find(
       (r) => r["provider"] === args["_provider"] && r["event_id"] === args["_event_id"],
