@@ -84,7 +84,7 @@ Legend: **[you]** = your action in Razorpay's test dashboard or your browser; **
 
 ### Part B: the ClickAI app, locally (file B + local stack)
 
-7. **[run]** Start the local Supabase stack from this worktree, apply all migrations, and seed the fake user, organization and business. _Migration `20261203090000` applies cleanly._
+7. **[run]** Start the local Supabase stack from this worktree, apply all migrations, and seed the fake user, organization and business. _Migration `20261207090000` applies cleanly._
 8. **[run]** Start the app: `npx vite dev --port 8088 --mode development`. Sign in as the fake user at `http://localhost:8088`.
 9. **[you]** Integrations → Razorpay → **Test** → _Connect with API keys_. Type the test Key ID and Secret yourself, and paste the webhook secret from file A into the dialog's webhook field. _Test row shows Connected + your `rzp_test_` key id; Live row stays Not connected._
 10. Negative checks in the same dialog:

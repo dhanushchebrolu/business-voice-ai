@@ -1,4 +1,4 @@
--- Rollback for 20261203090000_razorpay_mode_isolation_and_api_keys.sql.
+-- Rollback for 20261207090000_razorpay_mode_isolation_and_api_keys.sql.
 -- Refuses (and changes nothing) while any data exists that the old schema
 -- cannot hold: a business with both a test and a live connection, an
 -- api_key connection, any test-mode connection or payment request, or a

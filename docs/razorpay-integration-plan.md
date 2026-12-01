@@ -83,7 +83,7 @@ OAuth (P4) and the fallback/shared work (P0–P3, P5) are independent apart from
 
 | Phase | State                                                                                                                                                                              | Where                                                                                  |
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| P0    | Done. Migration `20261203090000` applied **only** to the disposable local PostgreSQL test cluster (Docker); rollback in `docs/rollback-20261203090000-razorpay-mode-isolation.sql` | `supabase/migrations/razorpay_mode_isolation.pg.test.ts`                               |
+| P0    | Done. Migration `20261207090000` applied **only** to the disposable local PostgreSQL test cluster (Docker); rollback in `docs/rollback-20261207090000-razorpay-mode-isolation.sql` | `supabase/migrations/razorpay_mode_isolation.pg.test.ts`                               |
 | P1    | Done. Razorpay notify off; webhook reclaim; account_id check; `createPaymentLinkRequest`                                                                                           | `payment-request-service.server.ts`, `payment-webhook.server.ts`                       |
 | P2    | Done. API-key connect; `getRazorpayApiAuth`; `/api/public/webhooks/razorpay-payments/$connectionId`                                                                                | `razorpay-connection.server.ts`, `razorpay.functions.ts`, `payment-links.functions.ts` |
 | P3    | Done. Card with Test/Live rows; Payments history + create dialog; `npm run harness:razorpay`                                                                                       | `RazorpayCard.tsx`, `app.payments.tsx`                                                 |
@@ -117,7 +117,7 @@ Blocked on: Technology Partner approval; dev/prod client credentials; registerin
 
 ## 9. Before anything reaches production (each needs your approval)
 
-- Apply `20261203090000` to production (it is additive apart from replacing one unique constraint, dropping NOT NULL on `payment_requests.booking_id`, and the mode backfill). The rollback refuses while new-only rows exist.
+- Apply `20261207090000` to production (it is additive apart from replacing one unique constraint, dropping NOT NULL on `payment_requests.booking_id`, and the mode backfill). The rollback refuses while new-only rows exist.
 - `RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` must be set on the Worker before anyone connects keys (connect fails without it).
 - A deploy. `RAZORPAY_LIVE_PAYMENT_LINKS_ENABLED` stays unset until live use is approved.
 
