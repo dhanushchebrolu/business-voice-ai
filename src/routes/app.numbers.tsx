@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { requestPhoneNumber } from "@/lib/telephony-customer.functions";
 import { activateMyNumber, getMyActivationStatus } from "@/lib/customer-activation.functions";
+import { ActivationProgress } from "@/components/app/ActivationProgress";
 
 /** Has this org already asked for a number? RLS-scoped (org members read own customer_events) — the same source of truth requestPhoneNumber itself checks, so a page refresh never loses the "request submitted" state. */
 const numberRequestQuery = (orgId: string | undefined) =>
@@ -72,10 +73,17 @@ function NumbersPage() {
   const activate = useServerFn(activateMyNumber);
   const fetchActivation = useServerFn(getMyActivationStatus);
   const [activating, setActivating] = useState(false);
-  const { data: activation, refetch: refetchActivation } = useQuery({
+  const {
+    data: activation,
+    isLoading: activationLoading,
+    isError: activationError,
+    refetch: refetchActivation,
+  } = useQuery({
     queryKey: ["my-activation", orgId],
     enabled: Boolean(orgId),
-    queryFn: () => fetchActivation({ data: { orgId: orgId! } }).catch(() => null),
+    queryFn: () => fetchActivation({ data: { orgId: orgId! } }),
+    // Real progress: poll while the backend job is running or retrying.
+    refetchInterval: (q) => (activating || q.state.data?.busy ? 3000 : false),
   });
 
   const onActivate = async () => {
@@ -83,7 +91,7 @@ function NumbersPage() {
     setActivating(true);
     try {
       const result = await activate({ data: { orgId } });
-      if (result.status === "live") toast.success(result.message);
+      if (result.phase === "completed") toast.success(result.message);
       else toast.message(result.message);
       await refetchActivation();
       await queryClient.invalidateQueries({ queryKey: ["numbers", orgId] });
@@ -211,19 +219,49 @@ function NumbersPage() {
                         Assigned to your workspace, not live yet. It starts answering only after
                         your AI receptionist and its connection are set up and verified.
                       </p>
-                      {activation ? (
-                        <p className="mt-2 text-xs" role="status">
-                          {activation.message}
+                      {activation && activation.phase !== "queued" ? (
+                        <>
+                          <p className="mt-2 text-xs" role="status">
+                            {activation.message}
+                          </p>
+                          <ActivationProgress view={activation} />
+                        </>
+                      ) : null}
+                      {activationError ? (
+                        <p className="mt-2 text-xs text-destructive" role="alert">
+                          We could not load your activation status.{" "}
+                          <button
+                            type="button"
+                            className="underline"
+                            onClick={() => refetchActivation()}
+                          >
+                            Retry
+                          </button>
                         </p>
                       ) : null}
-                      <Button
-                        size="sm"
-                        className="mt-3"
-                        disabled={activating || activation?.status === "in_progress"}
-                        onClick={onActivate}
-                      >
-                        {activating ? "Activating…" : "Activate number"}
-                      </Button>
+                      {/* A permanent failure waits for the ClickAI team: no button to press. */}
+                      {activation?.phase === "completed" ||
+                      (activation?.phase === "failed" && !activation.canRetry) ? null : (
+                        <Button
+                          size="sm"
+                          className="mt-3"
+                          disabled={
+                            activating ||
+                            activationLoading ||
+                            activationError ||
+                            Boolean(activation?.busy)
+                          }
+                          onClick={onActivate}
+                        >
+                          {activating || activation?.busy
+                            ? "Activating…"
+                            : activation?.phase === "failed"
+                              ? "Try again"
+                              : activation?.phase === "waiting"
+                                ? "Check again"
+                                : "Activate number"}
+                        </Button>
+                      )}
                     </div>
                   ) : (
                     <p className="mt-1.5 text-xl font-medium text-muted-foreground">
