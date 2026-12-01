@@ -1,7 +1,7 @@
 import { createFileRoute, useSearch } from "@tanstack/react-router";
 import { useQuery, useQueryClient, queryOptions } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { PageHeader, LoadingState, EmptyState } from "@/components/app/primitives";
@@ -33,7 +33,9 @@ import {
   reconnectRazorpayConnection,
   verifyRazorpayConnection,
   disconnectRazorpayConnection,
+  completeRazorpayConnection,
 } from "@/lib/razorpay.functions";
+import { readOAuthHandoff } from "@/lib/razorpay/razorpay-oauth-handoff";
 import {
   listInstagramConnections,
   listOrgBusinessesForInstagram,
@@ -127,6 +129,8 @@ function IntegrationsPage() {
   const reconnectRazorpayFn = useServerFn(reconnectRazorpayConnection);
   const verifyRazorpayFn = useServerFn(verifyRazorpayConnection);
   const disconnectRazorpayFn = useServerFn(disconnectRazorpayConnection);
+  const completeRazorpayFn = useServerFn(completeRazorpayConnection);
+  const razorpayHandoffDone = useRef(false);
 
   const startInstagramFn = useServerFn(startInstagramConnection);
   const assignInstagramBotFn = useServerFn(assignInstagramBot);
@@ -203,6 +207,35 @@ function IntegrationsPage() {
     }
     // Intentionally only reacts to the query params present on the initial
     // landing from the OAuth redirect, not on every unrelated re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Razorpay OAuth: the callback hands the code and state over in the URL
+  // fragment. Remove them from the address bar first, then complete the
+  // connection as the signed-in user (the server checks it is the user who
+  // started it). Runs once, even under a double-invoked effect.
+  useEffect(() => {
+    if (razorpayHandoffDone.current) return;
+    const handoff = readOAuthHandoff(window.location.hash);
+    if (!handoff) return;
+    razorpayHandoffDone.current = true;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (handoff.kind === "error") {
+      toast.error(
+        handoff.reason === "denied"
+          ? "Razorpay connection was cancelled."
+          : "Couldn't connect Razorpay. Please try again.",
+      );
+      return;
+    }
+    void completeRazorpayFn({ data: { code: handoff.code, state: handoff.state } })
+      .then(() => {
+        toast.success("Razorpay connected.");
+        void queryClient.invalidateQueries({ queryKey: ["razorpay-connections"] });
+      })
+      .catch((err: unknown) => {
+        toast.error(err instanceof Error ? err.message : "Couldn't connect Razorpay.");
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

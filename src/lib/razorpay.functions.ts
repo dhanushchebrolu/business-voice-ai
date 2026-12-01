@@ -168,6 +168,43 @@ export const startRazorpayConnection = createServerFn({ method: "POST" })
 const connectionIdInputSchema = z.object({ connectionId: z.string().uuid() });
 
 /** Re-authorizes an existing OAuth connection, in that connection's own mode. */
+const completeInputSchema = z.object({
+  code: z.string().min(1).max(2048),
+  state: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[A-Za-z0-9_-]+$/),
+});
+
+/**
+ * Second half of Razorpay OAuth. The public callback only passes the code and
+ * state to the app; this authenticated call completes the connection, and only
+ * for the signed-in user the state was issued to (completeRazorpayOAuthForUser).
+ * The workspace and business come from ClickAI's own state record, never from
+ * the browser.
+ */
+export const completeRazorpayConnection = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => completeInputSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { completeRazorpayOAuthForUser, RazorpayConnectionError } =
+      await import("@/lib/razorpay/razorpay-connection.server");
+    try {
+      const { connectionId, mode } = await completeRazorpayOAuthForUser(supabaseAdmin, {
+        userId: context.userId,
+        state: data.state,
+        code: data.code,
+      });
+      return { connectionId, mode };
+    } catch (err) {
+      if (err instanceof RazorpayConnectionError) throw new Error(err.message);
+      console.error("razorpay_oauth:complete_failed", err instanceof Error ? err.message : err);
+      throw new Error("Couldn't connect Razorpay. Please try again.");
+    }
+  });
+
 export const reconnectRazorpayConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { connectionId: unknown }) => connectionIdInputSchema.parse(input))

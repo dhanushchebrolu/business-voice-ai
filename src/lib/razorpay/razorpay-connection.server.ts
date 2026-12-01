@@ -41,6 +41,7 @@ import {
   type RazorpayMerchantDetails,
 } from "./razorpay-oauth.server.ts";
 import { resolveRazorpayConfig, type RazorpayMode } from "./razorpay-config.server.ts";
+import { consumeOAuthState, OAuthStateError } from "../google-calendar/oauth-state.server.ts";
 import {
   basicApiAuth,
   bearerApiAuth,
@@ -61,6 +62,8 @@ export class RazorpayConnectionError extends Error {
     | "OAUTH_FAILED"
     | "INVALID_CREDENTIALS"
     | "MODE_MISMATCH"
+    | "INVALID_STATE"
+    | "FORBIDDEN"
     | "ERROR"
     | "UNKNOWN";
   constructor(message: string, code: RazorpayConnectionError["code"]) {
@@ -97,6 +100,78 @@ function notConfigured(mode: RazorpayMode): RazorpayConnectionError {
  * CONNECTED. The other mode's connection is never touched. Upserting on
  * (organization, business, provider, mode) also makes a retried callback safe.
  */
+/**
+ * Finishes a Razorpay OAuth connection for the SIGNED-IN user who started it.
+ * The callback URL is reachable by anyone, so it only hands the code and
+ * state to the app; this runs from an authenticated server function. The
+ * state is redeemed only if it was issued to this same user (one atomic
+ * update), and that user must still be an owner or admin of the state's
+ * workspace, which must still own the business. Only then is the code
+ * exchanged. So a merchant lured into approving someone else's authorization
+ * link cannot connect their account to that person's workspace: their
+ * browser is not signed in as the person who started it.
+ */
+export async function completeRazorpayOAuthForUser(
+  supabaseAdmin: Client,
+  input: { userId: string; state: string; code: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ connectionId: string; mode: RazorpayMode }> {
+  const refused = () =>
+    new RazorpayConnectionError(
+      "This Razorpay sign-in is invalid, expired, already used, or was started by another user. Start the connection again from Integrations.",
+      "INVALID_STATE",
+    );
+  if (!input.userId || !input.state || !input.code) throw refused();
+
+  let mode: RazorpayMode | null = null;
+  let context: Awaited<ReturnType<typeof consumeOAuthState>> | null = null;
+  for (const m of ["test", "live"] as const) {
+    try {
+      context = await consumeOAuthState(supabaseAdmin, `razorpay_${m}`, input.state, {
+        userId: input.userId,
+      });
+      mode = m;
+      break;
+    } catch (err) {
+      if (!(err instanceof OAuthStateError)) throw err;
+    }
+  }
+  if (!context || !mode || !context.businessId) throw refused();
+
+  const { data: membership, error: membershipError } = await supabaseAdmin
+    .from("organization_members")
+    .select("role")
+    .eq("user_id", input.userId)
+    .eq("organization_id", context.organizationId)
+    .maybeSingle();
+  if (membershipError) throw membershipError;
+  if (membership?.role !== "owner" && membership?.role !== "admin") {
+    throw new RazorpayConnectionError(
+      "Only a workspace owner or admin can connect Razorpay.",
+      "FORBIDDEN",
+    );
+  }
+  const { data: business, error: businessError } = await supabaseAdmin
+    .from("businesses")
+    .select("organization_id")
+    .eq("id", context.businessId)
+    .maybeSingle();
+  if (businessError) throw businessError;
+  if (business?.organization_id !== context.organizationId) throw refused();
+
+  const { connectionId } = await completeRazorpayOAuth(
+    supabaseAdmin,
+    {
+      organizationId: context.organizationId,
+      businessId: context.businessId,
+      mode,
+      code: input.code,
+    },
+    fetchImpl,
+  );
+  return { connectionId, mode };
+}
+
 export async function completeRazorpayOAuth(
   supabaseAdmin: Client,
   input: { organizationId: string; businessId: string; mode: RazorpayMode; code: string },

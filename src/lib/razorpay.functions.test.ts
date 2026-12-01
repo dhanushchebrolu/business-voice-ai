@@ -23,8 +23,8 @@ describe("authentication and tenant derivation", () => {
     const matches = src.match(/\.middleware\(\[requireSupabaseAuth\]\)/g) ?? [];
     assert.equal(
       matches.length,
-      9,
-      "listRazorpayConnections, getRazorpayIntegrationStatus, startRazorpayConnection, reconnectRazorpayConnection, verifyRazorpayConnection, disconnectRazorpayConnection, listOrgBusinessesForRazorpay, connectRazorpayWithApiKey, setRazorpayAgentConnection",
+      10,
+      "listRazorpayConnections, getRazorpayIntegrationStatus, startRazorpayConnection, completeRazorpayConnection, reconnectRazorpayConnection, verifyRazorpayConnection, disconnectRazorpayConnection, listOrgBusinessesForRazorpay, connectRazorpayWithApiKey, setRazorpayAgentConnection",
     );
   });
 
