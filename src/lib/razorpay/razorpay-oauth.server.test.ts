@@ -4,17 +4,20 @@ import {
   buildAuthorizationUrl,
   exchangeAuthorizationCode,
   refreshAccessToken,
+  revokeToken,
   fetchMerchantDetails,
   RazorpayOAuthError,
 } from "./razorpay-oauth.server.ts";
 import type { RazorpayConfig } from "./razorpay-config.server.ts";
 
 const CONFIG: RazorpayConfig = {
+  mode: "test",
   clientId: "test-client-id",
   clientSecret: "test-client-secret",
   redirectUri: "https://clickai.in/api/public/integrations/razorpay/callback",
   oauthAuthorizeUrl: "https://example-auth.test/authorize",
   oauthTokenUrl: "https://example-auth.test/token",
+  oauthRevokeUrl: "https://example-auth.test/revoke",
   oauthScope: "read_write",
   merchantDetailsUrl: undefined,
 };
@@ -253,6 +256,134 @@ describe("fetchMerchantDetails", () => {
     await assert.rejects(
       () => fetchMerchantDetails(configured, "access-token", fetchImpl),
       RazorpayOAuthError,
+    );
+  });
+});
+
+/** Records every request: the exact URL, method, headers and JSON body. */
+function recordingFetch(response: { status: number; body: unknown }) {
+  const requests: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body: unknown;
+  }[] = [];
+  const fetchImpl = (async (input: unknown, init: RequestInit) => {
+    requests.push({
+      url: String(input),
+      method: String(init.method),
+      headers: init.headers as Record<string, string>,
+      body: JSON.parse(String(init.body)),
+    });
+    return new Response(JSON.stringify(response.body), { status: response.status });
+  }) as unknown as typeof fetch;
+  return { requests, fetchImpl };
+}
+
+const TOKEN_RESPONSE = {
+  public_token: "rzp_test_oauth_XXXXXXXX",
+  token_type: "Bearer",
+  expires_in: 7862400,
+  access_token: "access-abc",
+  refresh_token: "refresh-def",
+  razorpay_account_id: "acc_Dhk2qDbmu6FwZH",
+};
+
+describe("exact OAuth requests (razorpay.com/docs/partners/.../integrate-oauth)", () => {
+  test("the code exchange is one JSON POST with the documented fields, including the mode", async () => {
+    for (const mode of ["test", "live"] as const) {
+      const { requests, fetchImpl } = recordingFetch({ status: 200, body: TOKEN_RESPONSE });
+      const tokens = await exchangeAuthorizationCode({ ...CONFIG, mode }, "the-code", fetchImpl);
+      assert.deepEqual(requests, [
+        {
+          url: "https://example-auth.test/token",
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: {
+            client_id: "test-client-id",
+            client_secret: "test-client-secret",
+            grant_type: "authorization_code",
+            redirect_uri: "https://clickai.in/api/public/integrations/razorpay/callback",
+            code: "the-code",
+            mode,
+          },
+        },
+      ]);
+      assert.deepEqual(tokens, {
+        accessToken: "access-abc",
+        refreshToken: "refresh-def",
+        expiresInSeconds: 7862400,
+        accountId: "acc_Dhk2qDbmu6FwZH",
+      });
+    }
+  });
+
+  test("the refresh is a JSON POST with exactly the documented fields (no mode, no redirect)", async () => {
+    const { requests, fetchImpl } = recordingFetch({ status: 200, body: TOKEN_RESPONSE });
+    const tokens = await refreshAccessToken(CONFIG, "old-refresh", fetchImpl);
+    assert.deepEqual(requests[0]!.body, {
+      client_id: "test-client-id",
+      client_secret: "test-client-secret",
+      grant_type: "refresh_token",
+      refresh_token: "old-refresh",
+    });
+    assert.equal(requests[0]!.headers["Content-Type"], "application/json");
+    assert.equal(tokens.refreshToken, "refresh-def", "the rotated refresh token is returned");
+  });
+
+  test("revoke is a JSON POST to the revoke endpoint with the token and its type", async () => {
+    const { requests, fetchImpl } = recordingFetch({
+      status: 200,
+      body: { message: "Token Revoked" },
+    });
+    await revokeToken(CONFIG, "refresh-def", "refresh_token", fetchImpl);
+    assert.deepEqual(requests, [
+      {
+        url: "https://example-auth.test/revoke",
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: {
+          client_id: "test-client-id",
+          client_secret: "test-client-secret",
+          token_type_hint: "refresh_token",
+          token: "refresh-def",
+        },
+      },
+    ]);
+  });
+
+  test("revoke failures surface as RazorpayOAuthError without the secret or the token", async () => {
+    const { fetchImpl } = recordingFetch({
+      status: 400,
+      body: { error: { code: "BAD_REQUEST_ERROR", description: "token is invalid" } },
+    });
+    await assert.rejects(
+      revokeToken(CONFIG, "secret-token-value", "access_token", fetchImpl),
+      (err) => {
+        assert.ok(err instanceof RazorpayOAuthError);
+        assert.match(err.message, /token is invalid/);
+        assert.doesNotMatch(err.message, /secret-token-value|test-client-secret/);
+        return true;
+      },
+    );
+    const down = (async () => {
+      throw new TypeError("network");
+    }) as unknown as typeof fetch;
+    await assert.rejects(revokeToken(CONFIG, "t", "access_token", down), (err) => {
+      assert.ok(err instanceof RazorpayOAuthError);
+      assert.equal(err.retryable, true);
+      return true;
+    });
+  });
+
+  test("Razorpay's API-style error body ({ error: { description } }) is read, not dropped", async () => {
+    const { fetchImpl } = recordingFetch({
+      status: 400,
+      body: { error: { code: "BAD_REQUEST_ERROR", description: "redirect_uri mismatch" } },
+    });
+    await assert.rejects(
+      exchangeAuthorizationCode(CONFIG, "c", fetchImpl),
+      /redirect_uri mismatch/,
     );
   });
 });

@@ -1,113 +1,119 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { validateRazorpayEnv, resolveRazorpayConfig } from "./razorpay-config.server.ts";
+import {
+  validateRazorpayEnv,
+  resolveRazorpayConfig,
+  RAZORPAY_OAUTH_DEFAULTS,
+} from "./razorpay-config.server.ts";
 
 const VARS = [
   "RAZORPAY_CLIENT_ID",
   "RAZORPAY_CLIENT_SECRET",
+  "RAZORPAY_TEST_CLIENT_ID",
+  "RAZORPAY_TEST_CLIENT_SECRET",
   "RAZORPAY_REDIRECT_URI",
+  "RAZORPAY_TEST_REDIRECT_URI",
   "RAZORPAY_OAUTH_AUTHORIZE_URL",
   "RAZORPAY_OAUTH_TOKEN_URL",
+  "RAZORPAY_OAUTH_REVOKE_URL",
   "RAZORPAY_OAUTH_SCOPE",
   "RAZORPAY_MERCHANT_DETAILS_URL",
 ] as const;
-
-let originalValues: Record<string, string | undefined>;
+const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
-  originalValues = {};
-  for (const key of VARS) {
-    originalValues[key] = process.env[key];
-    delete process.env[key];
+  for (const k of VARS) {
+    saved[k] = process.env[k];
+    delete process.env[k];
   }
 });
-
 afterEach(() => {
-  for (const key of VARS) {
-    if (originalValues[key] === undefined) delete process.env[key];
-    else process.env[key] = originalValues[key];
+  for (const k of VARS) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
   }
 });
 
-function setAllRequired(): void {
-  process.env["RAZORPAY_CLIENT_ID"] = "test-client-id";
-  process.env["RAZORPAY_CLIENT_SECRET"] = "test-client-secret";
+function setLive() {
+  process.env["RAZORPAY_CLIENT_ID"] = "prod-client-id";
+  process.env["RAZORPAY_CLIENT_SECRET"] = "prod-client-secret";
   process.env["RAZORPAY_REDIRECT_URI"] =
-    "https://example.com/api/public/integrations/razorpay/callback";
-  process.env["RAZORPAY_OAUTH_AUTHORIZE_URL"] = "https://example-auth.test/authorize";
-  process.env["RAZORPAY_OAUTH_TOKEN_URL"] = "https://example-auth.test/token";
-  process.env["RAZORPAY_OAUTH_SCOPE"] = "read_write";
+    "https://clickai.example/api/public/integrations/razorpay/callback";
+}
+function setTest() {
+  process.env["RAZORPAY_TEST_CLIENT_ID"] = "dev-client-id";
+  process.env["RAZORPAY_TEST_CLIENT_SECRET"] = "dev-client-secret";
+  process.env["RAZORPAY_REDIRECT_URI"] =
+    "https://clickai.example/api/public/integrations/razorpay/callback";
 }
 
 describe("validateRazorpayEnv", () => {
-  test("reports allPresent=false and lists every missing var when nothing is configured", () => {
-    const result = validateRazorpayEnv();
-    assert.equal(result.allPresent, false);
-    assert.deepEqual(result.missing.sort(), [
-      "RAZORPAY_CLIENT_ID",
-      "RAZORPAY_CLIENT_SECRET",
-      "RAZORPAY_OAUTH_AUTHORIZE_URL",
-      "RAZORPAY_OAUTH_SCOPE",
-      "RAZORPAY_OAUTH_TOKEN_URL",
+  test("names exactly the missing variables of each mode, never values", () => {
+    assert.deepEqual(validateRazorpayEnv("live"), {
+      allPresent: false,
+      missing: ["RAZORPAY_CLIENT_ID", "RAZORPAY_CLIENT_SECRET", "RAZORPAY_REDIRECT_URI"],
+    });
+    assert.deepEqual(validateRazorpayEnv("test").missing, [
+      "RAZORPAY_TEST_CLIENT_ID",
+      "RAZORPAY_TEST_CLIENT_SECRET",
       "RAZORPAY_REDIRECT_URI",
     ]);
+    setLive();
+    assert.deepEqual(validateRazorpayEnv("live"), { allPresent: true, missing: [] });
+    assert.equal(JSON.stringify(validateRazorpayEnv("live")).includes("prod-client"), false);
   });
 
-  test("reports allPresent=true once every required var is set", () => {
-    setAllRequired();
-    const result = validateRazorpayEnv();
-    assert.equal(result.allPresent, true);
-    assert.deepEqual(result.missing, []);
-  });
-
-  test("does not require RAZORPAY_MERCHANT_DETAILS_URL (optional var)", () => {
-    setAllRequired();
-    const result = validateRazorpayEnv();
-    assert.equal(result.allPresent, true);
-    assert.equal(result.missing.includes("RAZORPAY_MERCHANT_DETAILS_URL"), false);
-  });
-
-  test("flags exactly one missing var when only that one is absent", () => {
-    setAllRequired();
-    delete process.env["RAZORPAY_OAUTH_TOKEN_URL"];
-    const result = validateRazorpayEnv();
-    assert.equal(result.allPresent, false);
-    assert.deepEqual(result.missing, ["RAZORPAY_OAUTH_TOKEN_URL"]);
-  });
-
-  test("never includes the actual configured values in the validation result", () => {
-    setAllRequired();
-    const result = validateRazorpayEnv();
-    const serialized = JSON.stringify(result);
-    assert.doesNotMatch(serialized, /test-client-secret/);
+  test("configuring live never makes test available, and the reverse", () => {
+    setLive();
+    assert.equal(validateRazorpayEnv("test").allPresent, false);
+    for (const k of VARS) delete process.env[k];
+    setTest();
+    assert.equal(validateRazorpayEnv("live").allPresent, false);
   });
 });
 
 describe("resolveRazorpayConfig", () => {
-  test("returns null (never throws) when configuration is incomplete", () => {
-    assert.equal(resolveRazorpayConfig(), null);
+  test("null (never throws) for a mode without its client", () => {
+    assert.equal(resolveRazorpayConfig("live"), null);
+    setTest();
+    assert.equal(resolveRazorpayConfig("live"), null);
   });
 
-  test("returns the full config object once everything required is set", () => {
-    setAllRequired();
-    const config = resolveRazorpayConfig();
-    assert.ok(config);
-    assert.equal(config!.clientId, "test-client-id");
-    assert.equal(config!.clientSecret, "test-client-secret");
-    assert.equal(config!.oauthAuthorizeUrl, "https://example-auth.test/authorize");
-    assert.equal(config!.oauthTokenUrl, "https://example-auth.test/token");
-    assert.equal(config!.oauthScope, "read_write");
+  test("live uses the production client, test the development client; endpoints default to Razorpay's documented ones", () => {
+    setLive();
+    setTest();
+    assert.deepEqual(resolveRazorpayConfig("live"), {
+      mode: "live",
+      clientId: "prod-client-id",
+      clientSecret: "prod-client-secret",
+      redirectUri: "https://clickai.example/api/public/integrations/razorpay/callback",
+      oauthAuthorizeUrl: "https://auth.razorpay.com/authorize",
+      oauthTokenUrl: "https://auth.razorpay.com/token",
+      oauthRevokeUrl: "https://auth.razorpay.com/revoke",
+      oauthScope: "read_write",
+      merchantDetailsUrl: undefined,
+    });
+    const testConfig = resolveRazorpayConfig("test")!;
+    assert.equal(testConfig.mode, "test");
+    assert.equal(testConfig.clientId, "dev-client-id");
+    assert.equal(testConfig.clientSecret, "dev-client-secret");
+    assert.equal(RAZORPAY_OAUTH_DEFAULTS.scope, "read_write");
   });
 
-  test("merchantDetailsUrl is undefined when unset, and set when configured", () => {
-    setAllRequired();
-    assert.equal(resolveRazorpayConfig()!.merchantDetailsUrl, undefined);
-    process.env["RAZORPAY_MERCHANT_DETAILS_URL"] = "https://example-api.test/merchant";
-    assert.equal(resolveRazorpayConfig()!.merchantDetailsUrl, "https://example-api.test/merchant");
-  });
-
-  test("returns null when only RAZORPAY_MERCHANT_DETAILS_URL is set and required vars are missing", () => {
-    process.env["RAZORPAY_MERCHANT_DETAILS_URL"] = "https://example-api.test/merchant";
-    assert.equal(resolveRazorpayConfig(), null);
+  test("the test redirect override applies to test only; endpoint overrides apply to both", () => {
+    setLive();
+    setTest();
+    process.env["RAZORPAY_TEST_REDIRECT_URI"] =
+      "http://localhost:8088/api/public/integrations/razorpay/callback";
+    process.env["RAZORPAY_OAUTH_TOKEN_URL"] = "https://auth.example.test/token";
+    assert.equal(
+      resolveRazorpayConfig("test")!.redirectUri,
+      "http://localhost:8088/api/public/integrations/razorpay/callback",
+    );
+    assert.equal(
+      resolveRazorpayConfig("live")!.redirectUri,
+      "https://clickai.example/api/public/integrations/razorpay/callback",
+    );
+    assert.equal(resolveRazorpayConfig("live")!.oauthTokenUrl, "https://auth.example.test/token");
   });
 });

@@ -4048,16 +4048,21 @@ export type Database = {
       payment_requests: {
         Row: {
           amount_minor_units: number;
-          booking_id: string;
+          booking_id: string | null;
           business_id: string;
           captured_at: string | null;
           created_at: string;
+          created_by: string | null;
           currency: string;
+          customer_contact: string | null;
+          customer_name: string | null;
+          description: string | null;
           expires_at: string | null;
           id: string;
           idempotency_key: string;
           last_error: string | null;
           metadata: Json;
+          mode: string;
           organization_id: string;
           payment_link_url: string | null;
           provider: string;
@@ -4065,21 +4070,27 @@ export type Database = {
           provider_payment_id: string | null;
           provider_payment_link_id: string | null;
           razorpay_connection_id: string;
+          source: string;
           status: string;
           updated_at: string;
         };
         Insert: {
           amount_minor_units: number;
-          booking_id: string;
+          booking_id?: string | null;
           business_id: string;
           captured_at?: string | null;
           created_at?: string;
+          created_by?: string | null;
           currency?: string;
+          customer_contact?: string | null;
+          customer_name?: string | null;
+          description?: string | null;
           expires_at?: string | null;
           id?: string;
           idempotency_key: string;
           last_error?: string | null;
           metadata?: Json;
+          mode: string;
           organization_id: string;
           payment_link_url?: string | null;
           provider?: string;
@@ -4087,21 +4098,27 @@ export type Database = {
           provider_payment_id?: string | null;
           provider_payment_link_id?: string | null;
           razorpay_connection_id: string;
+          source?: string;
           status?: string;
           updated_at?: string;
         };
         Update: {
           amount_minor_units?: number;
-          booking_id?: string;
+          booking_id?: string | null;
           business_id?: string;
           captured_at?: string | null;
           created_at?: string;
+          created_by?: string | null;
           currency?: string;
+          customer_contact?: string | null;
+          customer_name?: string | null;
+          description?: string | null;
           expires_at?: string | null;
           id?: string;
           idempotency_key?: string;
           last_error?: string | null;
           metadata?: Json;
+          mode?: string;
           organization_id?: string;
           payment_link_url?: string | null;
           provider?: string;
@@ -4109,6 +4126,7 @@ export type Database = {
           provider_payment_id?: string | null;
           provider_payment_link_id?: string | null;
           razorpay_connection_id?: string;
+          source?: string;
           status?: string;
           updated_at?: string;
         };
@@ -4145,6 +4163,8 @@ export type Database = {
       };
       payment_webhook_events: {
         Row: {
+          attempts: number;
+          claimed_at: string | null;
           created_at: string;
           error: string | null;
           event_id: string;
@@ -4156,6 +4176,8 @@ export type Database = {
           provider: string;
         };
         Insert: {
+          attempts?: number;
+          claimed_at?: string | null;
           created_at?: string;
           error?: string | null;
           event_id: string;
@@ -4167,6 +4189,8 @@ export type Database = {
           provider: string;
         };
         Update: {
+          attempts?: number;
+          claimed_at?: string | null;
           created_at?: string;
           error?: string | null;
           event_id?: string;
@@ -4189,6 +4213,7 @@ export type Database = {
       };
       razorpay_connections: {
         Row: {
+          auth_type: string;
           business_id: string;
           business_name: string | null;
           connected_at: string | null;
@@ -4198,11 +4223,14 @@ export type Database = {
           display_name: string | null;
           email: string | null;
           encrypted_credentials: string | null;
+          encrypted_webhook_secret: string | null;
           id: string;
+          key_id: string | null;
           last_error: string | null;
           last_verified_at: string | null;
           merchant_status: string | null;
           metadata: Json;
+          mode: string;
           organization_id: string;
           phone: string | null;
           provider: string;
@@ -4210,8 +4238,10 @@ export type Database = {
           scopes: string[];
           token_expires_at: string | null;
           updated_at: string;
+          use_for_agents: boolean;
         };
         Insert: {
+          auth_type: string;
           business_id: string;
           business_name?: string | null;
           connected_at?: string | null;
@@ -4221,11 +4251,14 @@ export type Database = {
           display_name?: string | null;
           email?: string | null;
           encrypted_credentials?: string | null;
+          encrypted_webhook_secret?: string | null;
           id?: string;
+          key_id?: string | null;
           last_error?: string | null;
           last_verified_at?: string | null;
           merchant_status?: string | null;
           metadata?: Json;
+          mode: string;
           organization_id: string;
           phone?: string | null;
           provider?: string;
@@ -4233,8 +4266,10 @@ export type Database = {
           scopes?: string[];
           token_expires_at?: string | null;
           updated_at?: string;
+          use_for_agents?: boolean;
         };
         Update: {
+          auth_type?: string;
           business_id?: string;
           business_name?: string | null;
           connected_at?: string | null;
@@ -4244,11 +4279,14 @@ export type Database = {
           display_name?: string | null;
           email?: string | null;
           encrypted_credentials?: string | null;
+          encrypted_webhook_secret?: string | null;
           id?: string;
+          key_id?: string | null;
           last_error?: string | null;
           last_verified_at?: string | null;
           merchant_status?: string | null;
           metadata?: Json;
+          mode?: string;
           organization_id?: string;
           phone?: string | null;
           provider?: string;
@@ -4256,6 +4294,7 @@ export type Database = {
           scopes?: string[];
           token_expires_at?: string | null;
           updated_at?: string;
+          use_for_agents?: boolean;
         };
         Relationships: [
           {
@@ -4908,6 +4947,10 @@ export type Database = {
           p_reason: string;
         };
         Returns: undefined;
+      };
+      reclaim_payment_webhook_event: {
+        Args: { _event_id: string; _lease_seconds: number; _provider: string };
+        Returns: string;
       };
       record_razorpay_capture: {
         Args: {

@@ -62,10 +62,18 @@ function makeFakeSupabase(script: { table: string; op: string; result: unknown }
           };
         },
         update(payload: unknown) {
-          return {
-            eq: (col: string, val: unknown) =>
-              Promise.resolve(next(table, "update", payload, { [col]: val })),
+          // Chainable and consumed once, when awaited.
+          const where: Record<string, unknown> = {};
+          const u = {
+            eq(col: string, val: unknown) {
+              where[col] = val;
+              return u;
+            },
+            then(resolve: (v: unknown) => void, reject: (e: unknown) => void) {
+              return Promise.resolve(next(table, "update", payload, where)).then(resolve, reject);
+            },
           };
+          return u;
         },
       };
       return chain;
@@ -94,6 +102,7 @@ describe("RazorpayPaymentProvider.getConnectionStatus", () => {
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
       },
       "CONNECTED",
@@ -107,6 +116,7 @@ describe("RazorpayPaymentProvider.getConnectionStatus", () => {
       supabaseAdmin: client,
       organizationId: "org-1",
       businessId: "biz-1",
+      mode: "live",
       connectionId: undefined,
     });
     assert.equal(provider.getConnectionStatus(), "DISCONNECTED");
@@ -120,6 +130,7 @@ describe("RazorpayPaymentProvider connection-less operations", () => {
       supabaseAdmin: client,
       organizationId: "org-1",
       businessId: "biz-1",
+      mode: "live",
       connectionId: undefined,
     });
     await assert.rejects(
@@ -138,6 +149,7 @@ describe("RazorpayPaymentProvider connection-less operations", () => {
       supabaseAdmin: client,
       organizationId: "org-1",
       businessId: "biz-1",
+      mode: "live",
       connectionId: undefined,
     });
     await assert.rejects(
@@ -154,6 +166,12 @@ describe("RazorpayPaymentProvider connection-less operations", () => {
 describe("RazorpayPaymentProvider.connect", () => {
   test("completes OAuth, updates status to CONNECTED, and returns merchant details", async () => {
     const { client } = makeFakeSupabase([
+      // No earlier connection of this mode.
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: { data: null, error: null },
+      },
       {
         table: "razorpay_connections",
         op: "upsert.single",
@@ -209,6 +227,7 @@ describe("RazorpayPaymentProvider.connect", () => {
       supabaseAdmin: client,
       organizationId: "org-1",
       businessId: "biz-1",
+      mode: "live",
       connectionId: undefined,
       fetchImpl,
     });
@@ -226,6 +245,7 @@ describe("RazorpayPaymentProvider.connect", () => {
       supabaseAdmin: client,
       organizationId: "org-1",
       businessId: "biz-1",
+      mode: "live",
       connectionId: undefined,
       fetchImpl,
     });
@@ -249,6 +269,7 @@ describe("RazorpayPaymentProvider.disconnect", () => {
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
       },
       "CONNECTED",
@@ -287,6 +308,19 @@ describe("RazorpayPaymentProvider.verifyConnection / getValidAccessToken", () =>
           error: null,
         },
       },
+      // invalid_grant: three re-reads find the row unchanged, then REAUTH is recorded.
+      ...Array.from({ length: 3 }, () => ({
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: {
+          data: {
+            encrypted_credentials: encrypted,
+            token_expires_at: null,
+            connection_status: "CONNECTED",
+          },
+          error: null,
+        },
+      })),
       { table: "razorpay_connections", op: "update", result: { error: null } },
     ]);
     const fetchImpl = fakeFetchSequence([{ status: 400, body: { error: "invalid_grant" } }]);
@@ -295,6 +329,7 @@ describe("RazorpayPaymentProvider.verifyConnection / getValidAccessToken", () =>
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
         fetchImpl,
       },
@@ -328,6 +363,7 @@ describe("RazorpayPaymentProvider.verifyConnection / getValidAccessToken", () =>
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
       },
       "CONNECTED",
@@ -359,18 +395,32 @@ function makeStillValidCredentialsRow() {
   };
 }
 
+/** The row getRazorpayApiAuth() reads first: tenant, mode and auth type of the connection. */
+function makeAuthRow(overrides: Record<string, unknown> = {}) {
+  return {
+    ...makeStillValidCredentialsRow(),
+    organization_id: "org-1",
+    business_id: "biz-1",
+    mode: "live",
+    auth_type: "oauth",
+    key_id: null,
+    razorpay_account_id: "acc_connected_123",
+    ...overrides,
+  };
+}
+
 describe("RazorpayPaymentProvider.createPaymentRequest", () => {
   test("creates a real payment link and never returns a CAPTURED status", async () => {
     const { client } = makeFakeSupabase([
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: makeStillValidCredentialsRow(), error: null },
+        result: { data: makeAuthRow(), error: null },
       },
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: { razorpay_account_id: "acc_connected_123" }, error: null },
+        result: { data: makeStillValidCredentialsRow(), error: null },
       },
     ]);
     const fetchImpl = fakeFetchSequence([
@@ -384,6 +434,7 @@ describe("RazorpayPaymentProvider.createPaymentRequest", () => {
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
         fetchImpl,
       },
@@ -411,6 +462,7 @@ describe("RazorpayPaymentProvider.createPaymentRequest", () => {
       supabaseAdmin: client,
       organizationId: "org-1",
       businessId: "biz-1",
+      mode: "live",
       connectionId: undefined,
     });
     await assert.rejects(
@@ -438,12 +490,12 @@ describe("RazorpayPaymentProvider.createPaymentRequest", () => {
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: makeStillValidCredentialsRow(), error: null },
+        result: { data: makeAuthRow(), error: null },
       },
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: { razorpay_account_id: "acc_connected_123" }, error: null },
+        result: { data: makeStillValidCredentialsRow(), error: null },
       },
     ]);
     const fetchImpl = fakeFetchSequence([
@@ -454,6 +506,7 @@ describe("RazorpayPaymentProvider.createPaymentRequest", () => {
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
         fetchImpl,
       },
@@ -485,12 +538,12 @@ describe("RazorpayPaymentProvider.createPaymentRequest", () => {
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: makeStillValidCredentialsRow(), error: null },
+        result: { data: makeAuthRow(), error: null },
       },
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: { razorpay_account_id: "acc_connected_123" }, error: null },
+        result: { data: makeStillValidCredentialsRow(), error: null },
       },
     ]);
     const fetchImpl = fakeFetchSequence([
@@ -501,6 +554,7 @@ describe("RazorpayPaymentProvider.createPaymentRequest", () => {
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
         fetchImpl,
       },
@@ -530,12 +584,12 @@ describe("RazorpayPaymentProvider.getPaymentRequestStatus", () => {
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: makeStillValidCredentialsRow(), error: null },
+        result: { data: makeAuthRow(), error: null },
       },
       {
         table: "razorpay_connections",
         op: "select.maybeSingle",
-        result: { data: { razorpay_account_id: "acc_connected_123" }, error: null },
+        result: { data: makeStillValidCredentialsRow(), error: null },
       },
     ]);
     const fetchImpl = fakeFetchSequence([
@@ -546,6 +600,7 @@ describe("RazorpayPaymentProvider.getPaymentRequestStatus", () => {
         supabaseAdmin: client,
         organizationId: "org-1",
         businessId: "biz-1",
+        mode: "live",
         connectionId: "conn-1",
         fetchImpl,
       },
@@ -554,5 +609,62 @@ describe("RazorpayPaymentProvider.getPaymentRequestStatus", () => {
     const result = await provider.getPaymentRequestStatus("plink_abc");
     assert.equal(result.status, "CAPTURED");
     assert.equal(result.amountPaidMinorUnits, 50000);
+  });
+});
+
+describe("RazorpayPaymentProvider mode isolation", () => {
+  test("a live request never uses the test connection: refused before any Razorpay call", async () => {
+    const { client } = makeFakeSupabase([
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: { data: makeAuthRow({ mode: "test" }), error: null },
+      },
+    ]);
+    let called = false;
+    const fetchImpl = (async () => {
+      called = true;
+      throw new Error("must not be called");
+    }) as unknown as typeof fetch;
+    const provider = new RazorpayPaymentProvider(
+      {
+        supabaseAdmin: client,
+        organizationId: "org-1",
+        businessId: "biz-1",
+        mode: "live",
+        connectionId: "conn-1",
+        fetchImpl,
+      },
+      "CONNECTED",
+    );
+    await assert.rejects(
+      () => provider.getPaymentRequestStatus("plink_abc"),
+      (err: unknown) => err instanceof PaymentProviderError && err.code === "ACCESS_DENIED",
+    );
+    assert.equal(called, false);
+  });
+
+  test("a connection of another tenant is never used", async () => {
+    const { client } = makeFakeSupabase([
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: { data: makeAuthRow({ organization_id: "org-OTHER" }), error: null },
+      },
+    ]);
+    const provider = new RazorpayPaymentProvider(
+      {
+        supabaseAdmin: client,
+        organizationId: "org-1",
+        businessId: "biz-1",
+        mode: "live",
+        connectionId: "conn-1",
+      },
+      "CONNECTED",
+    );
+    await assert.rejects(
+      () => provider.getPaymentRequestStatus("plink_abc"),
+      (err: unknown) => err instanceof PaymentProviderError && err.code === "MERCHANT_NOT_FOUND",
+    );
   });
 });

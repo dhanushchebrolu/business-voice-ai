@@ -24,13 +24,16 @@ import {
   disconnectRazorpayConnection,
   verifyRazorpayConnection,
   getValidRazorpayAccessToken,
+  getRazorpayApiAuth,
   RazorpayConnectionError,
+  type RazorpayMode,
 } from "../razorpay/razorpay-connection.server.ts";
 import { fetchMerchantDetails, RazorpayOAuthError } from "../razorpay/razorpay-oauth.server.ts";
 import { resolveRazorpayConfig } from "../razorpay/razorpay-config.server.ts";
 import {
   createPaymentLink,
   getPaymentLinkStatus,
+  cancelPaymentLink,
   mapProviderPaymentLinkStatus,
   RazorpayPaymentsApiError,
 } from "../razorpay/razorpay-payments.server.ts";
@@ -57,6 +60,8 @@ function mapConnectionErrorCode(
     case "REAUTH_REQUIRED":
       return "AUTH_REQUIRED";
     case "OAUTH_FAILED":
+    case "INVALID_CREDENTIALS":
+    case "MODE_MISMATCH":
       return "ACCESS_DENIED";
     case "ERROR":
       return "PROVIDER_UNAVAILABLE";
@@ -71,6 +76,8 @@ export interface RazorpayPaymentProviderContext {
   businessId: string;
   /** Existing connection row id, if one already exists for this (organizationId, businessId). Undefined for a not-yet-connected business. */
   connectionId: string | undefined;
+  /** The mode the caller explicitly chose. Payment calls refuse a connection of the other mode. */
+  mode: RazorpayMode;
   fetchImpl?: typeof fetch;
 }
 
@@ -103,6 +110,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
         {
           organizationId: this.ctx.organizationId,
           businessId: this.ctx.businessId,
+          mode: this.ctx.mode,
           code: authorizationCode,
         },
         this.ctx.fetchImpl,
@@ -121,10 +129,11 @@ export class RazorpayPaymentProvider implements PaymentProvider {
 
   async disconnect(): Promise<void> {
     const connectionId = this.requireConnectionId();
-    await disconnectRazorpayConnection(this.ctx.supabaseAdmin, {
-      organizationId: this.ctx.organizationId,
-      connectionId,
-    }).catch((err: unknown) => {
+    await disconnectRazorpayConnection(
+      this.ctx.supabaseAdmin,
+      { organizationId: this.ctx.organizationId, connectionId },
+      this.ctx.fetchImpl,
+    ).catch((err: unknown) => {
       if (err instanceof RazorpayConnectionError) {
         throw new PaymentProviderError(mapConnectionErrorCode(err.code), err.message);
       }
@@ -186,7 +195,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
    */
   async getMerchantDetails(): Promise<MerchantDetails> {
     const connectionId = this.requireConnectionId();
-    const config = resolveRazorpayConfig();
+    const config = resolveRazorpayConfig(this.ctx.mode);
 
     if (config) {
       const accessToken = await this.getValidAccessTokenInternal(connectionId);
@@ -225,20 +234,27 @@ export class RazorpayPaymentProvider implements PaymentProvider {
     };
   }
 
-  private async getRazorpayAccountId(connectionId: string): Promise<string> {
-    const { data, error } = await this.ctx.supabaseAdmin
-      .from("razorpay_connections")
-      .select("razorpay_account_id")
-      .eq("id", connectionId)
-      .maybeSingle();
-    if (error) throw error;
-    if (!data?.razorpay_account_id) {
-      throw new PaymentProviderError(
-        "MERCHANT_NOT_FOUND",
-        "This connection has no Razorpay account id on record yet.",
+  private async apiAuth(connectionId: string) {
+    try {
+      const auth = await getRazorpayApiAuth(
+        this.ctx.supabaseAdmin,
+        {
+          connectionId,
+          organizationId: this.ctx.organizationId,
+          businessId: this.ctx.businessId,
+          mode: this.ctx.mode,
+        },
+        this.ctx.fetchImpl,
       );
+      this.status = "CONNECTED";
+      return auth;
+    } catch (err) {
+      if (err instanceof RazorpayConnectionError) {
+        this.status = err.code === "REAUTH_REQUIRED" ? "REAUTH_REQUIRED" : "ERROR";
+        throw new PaymentProviderError(mapConnectionErrorCode(err.code), err.message);
+      }
+      throw err;
     }
-    return data.razorpay_account_id;
   }
 
   private mapPaymentsApiError(err: unknown, fallbackMessage: string): PaymentProviderError {
@@ -261,13 +277,11 @@ export class RazorpayPaymentProvider implements PaymentProvider {
    */
   async createPaymentRequest(input: CreatePaymentRequestInput): Promise<PaymentRequestResult> {
     const connectionId = this.requireConnectionId();
-    const accessToken = await this.getValidAccessTokenInternal(connectionId);
-    const razorpayAccountId = await this.getRazorpayAccountId(connectionId);
+    const auth = await this.apiAuth(connectionId);
     try {
       const result = await createPaymentLink(
-        accessToken,
+        auth,
         {
-          razorpayAccountId,
           amountMinorUnits: input.amountMinorUnits,
           currency: input.currency,
           description: input.description,
@@ -276,6 +290,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
           customerEmail: input.customerEmail,
           referenceId: input.idempotencyKey,
           notes: input.notes,
+          ...(input.expiresAt ? { expireBy: Math.ceil(input.expiresAt.getTime() / 1000) } : {}),
         },
         this.ctx.fetchImpl,
       );
@@ -283,6 +298,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
         providerPaymentLinkId: result.providerPaymentLinkId,
         paymentLinkUrl: result.paymentLinkUrl,
         status: mapProviderPaymentLinkStatus(result.rawStatus),
+        providerOrderId: result.orderId,
       };
     } catch (err) {
       throw this.mapPaymentsApiError(err, "Failed to create the payment request.");
@@ -294,18 +310,30 @@ export class RazorpayPaymentProvider implements PaymentProvider {
     providerPaymentLinkId: string,
   ): Promise<PaymentRequestStatusResult> {
     const connectionId = this.requireConnectionId();
-    const accessToken = await this.getValidAccessTokenInternal(connectionId);
-    const razorpayAccountId = await this.getRazorpayAccountId(connectionId);
+    const auth = await this.apiAuth(connectionId);
     try {
-      const result = await getPaymentLinkStatus(
-        accessToken,
-        razorpayAccountId,
-        providerPaymentLinkId,
-        this.ctx.fetchImpl,
-      );
-      return { status: result.status, amountPaidMinorUnits: result.amountPaidMinorUnits };
+      const result = await getPaymentLinkStatus(auth, providerPaymentLinkId, this.ctx.fetchImpl);
+      return {
+        status: result.status,
+        rawStatus: result.rawStatus,
+        amountPaidMinorUnits: result.amountPaidMinorUnits,
+        currency: result.currency,
+        providerOrderId: result.orderId,
+        providerPaymentId: result.paymentId,
+      };
     } catch (err) {
       throw this.mapPaymentsApiError(err, "Failed to read the payment request status.");
+    }
+  }
+
+  /** Cancels the link at Razorpay, so it can no longer be paid. Refused by Razorpay once paid. */
+  async cancelPaymentRequest(providerPaymentLinkId: string): Promise<void> {
+    const connectionId = this.requireConnectionId();
+    const auth = await this.apiAuth(connectionId);
+    try {
+      await cancelPaymentLink(auth, providerPaymentLinkId, this.ctx.fetchImpl);
+    } catch (err) {
+      throw this.mapPaymentsApiError(err, "Failed to cancel the payment request.");
     }
   }
 }

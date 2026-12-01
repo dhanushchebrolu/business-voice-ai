@@ -32,7 +32,11 @@ async function resolveOrgId(context: { supabase: unknown; userId: string }): Pro
 export interface PaymentRequestListItem {
   id: string;
   businessId: string;
-  bookingId: string;
+  bookingId: string | null;
+  mode: "test" | "live";
+  source: string;
+  description: string | null;
+  customerName: string | null;
   status: string;
   amountMinorUnits: number;
   currency: string;
@@ -57,7 +61,7 @@ export const listPaymentRequests = createServerFn({ method: "GET" })
     const { data: paymentRequests, error } = await context.supabase
       .from("payment_requests")
       .select(
-        "id, business_id, booking_id, status, amount_minor_units, currency, provider, provider_payment_link_id, provider_order_id, provider_payment_id, payment_link_url, last_error, created_at, captured_at, expires_at",
+        "id, business_id, booking_id, mode, source, description, customer_name, status, amount_minor_units, currency, provider, provider_payment_link_id, provider_order_id, provider_payment_id, payment_link_url, last_error, created_at, captured_at, expires_at",
       )
       .eq("organization_id", organizationId)
       .order("created_at", { ascending: false })
@@ -65,7 +69,9 @@ export const listPaymentRequests = createServerFn({ method: "GET" })
     if (error) throw error;
     if (!paymentRequests || paymentRequests.length === 0) return [];
 
-    const bookingIds = [...new Set(paymentRequests.map((pr) => pr.booking_id))];
+    const bookingIds = [
+      ...new Set(paymentRequests.flatMap((pr) => (pr.booking_id ? [pr.booking_id] : []))),
+    ];
     const { data: bookings, error: bookingsError } = await context.supabase
       .from("bookings")
       .select("id, customer_name, start_at")
@@ -74,11 +80,15 @@ export const listPaymentRequests = createServerFn({ method: "GET" })
     const bookingsById = new Map((bookings ?? []).map((b) => [b.id, b]));
 
     return paymentRequests.map((pr) => {
-      const booking = bookingsById.get(pr.booking_id);
+      const booking = pr.booking_id ? bookingsById.get(pr.booking_id) : undefined;
       return {
         id: pr.id,
         businessId: pr.business_id,
         bookingId: pr.booking_id,
+        mode: pr.mode as "test" | "live",
+        source: pr.source,
+        description: pr.description,
+        customerName: pr.customer_name,
         status: pr.status,
         amountMinorUnits: pr.amount_minor_units,
         currency: pr.currency,

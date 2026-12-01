@@ -64,6 +64,8 @@ export const Route = createFileRoute("/api/public/webhooks/razorpay-payments")({
               voice: handlePaymentEventForVoice,
             },
           );
+          // Another worker holds this delivery: make Razorpay retry later.
+          if (result.outcome === "in_progress") return new Response("Busy", { status: 503 });
           return new Response(JSON.stringify({ outcome: result.outcome }), {
             headers: { "content-type": "application/json" },
           });

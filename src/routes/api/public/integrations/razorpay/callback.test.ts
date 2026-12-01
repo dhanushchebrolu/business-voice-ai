@@ -5,83 +5,57 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 /**
- * Regression coverage for the Razorpay OAuth callback route's security
- * invariants. createFileRoute-based handler, so — consistent with this
- * repo's established convention for routes this test runner cannot safely
- * import/execute — a source scan. Mirrors
- * google-calendar/callback.test.ts's structure exactly.
+ * The Razorpay OAuth callback is public and carries no ClickAI session, so it
+ * must not complete anything (PR #6 review, M1). createFileRoute handlers
+ * can't be imported by this test runner, so this is a source scan; the
+ * behaviour is tested in razorpay-oauth-binding.test.ts.
  */
 
-const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "callback.ts"), "utf8");
-const code = src.replace(/\/\*\*[\s\S]*?\*\//g, "");
+const dir = dirname(fileURLToPath(import.meta.url));
+const code = readFileSync(join(dir, "callback.ts"), "utf8").replace(/\/\*\*[\s\S]*?\*\//g, "");
 
-describe("tenant identity never comes from the query string", () => {
-  test("organizationId/businessId used for the connection come only from the consumed OAuth state, never from url.searchParams", () => {
-    assert.match(code, /consumeOAuthState\(\s*supabaseAdmin,\s*"razorpay",\s*state/);
-    assert.match(code, /stateContext\.organizationId/);
-    assert.match(code, /stateContext\.businessId/);
-    assert.doesNotMatch(code, /organizationId:\s*url\.searchParams/);
-    assert.doesNotMatch(code, /businessId:\s*url\.searchParams/);
-  });
-
-  test("the state is validated before the authorization code is ever exchanged", () => {
-    const stateIdx = code.indexOf("consumeOAuthState(");
-    const exchangeIdx = code.indexOf("completeRazorpayOAuth(");
-    assert.ok(stateIdx > -1 && exchangeIdx > -1);
-    assert.ok(stateIdx < exchangeIdx, "state must be consumed before the code exchange runs");
-  });
-});
-
-describe("failure modes never crash — always a redirect with a safe reason code", () => {
-  test("an invalid/expired/reused state redirects with reason=invalid_state, not a raw error page", () => {
-    assert.match(code, /OAuthStateError/);
-    assert.match(code, /"invalid_state"/);
-  });
-
-  test("the user denying consent is handled explicitly (Razorpay's own error param), not treated as a crash", () => {
-    assert.match(code, /razorpayError/);
-    assert.match(code, /"denied"/);
-  });
-
-  test("every branch ends in a redirect response, never a bare JSON/500 that would strand the browser mid-flow", () => {
-    const returns = code.match(/return redirectWith\(/g) ?? [];
-    assert.ok(returns.length >= 4);
-  });
-
-  test("an unexpected error never leaks its raw message into the redirect URL (only a fixed reason code)", () => {
-    assert.match(code, /"connection_failed"/);
-    assert.doesNotMatch(code, /redirectWith\([^)]*err\.message/);
-    assert.doesNotMatch(code, /redirectWith\([^)]*String\(err\)/);
-  });
-});
-
-describe("no secret is ever placed in the redirect URL", () => {
-  test("the redirect only ever carries status/reason/connectionId query params", () => {
-    assert.doesNotMatch(code, /searchParams\.set\("code"/);
-    assert.doesNotMatch(code, /searchParams\.set\("state"/);
-    assert.doesNotMatch(code, /searchParams\.set\("access_token"/);
-  });
-
-  test("never logs the authorization code, access token, refresh token, or client/key secret", () => {
+describe("the public callback redeems nothing", () => {
+  test("it never consumes the state, exchanges the code, or touches the database", () => {
     for (const forbidden of [
-      String.raw`console\.log\(code`,
-      String.raw`console\.error\(code`,
-      String.raw`console\.log\([^)]*access_token`,
-      String.raw`console\.log\([^)]*refresh_token`,
+      "consumeOAuthState",
+      "completeRazorpayOAuth",
+      "exchangeAuthorizationCode",
+      "supabaseAdmin",
+      "client.server",
     ]) {
-      assert.doesNotMatch(code, new RegExp(forbidden));
+      assert.equal(code.includes(forbidden), false, `callback must not use ${forbidden}`);
     }
+  });
+
+  test("it only redirects to the app page built by callbackRedirectLocation, uncached and without a Referer", () => {
+    assert.match(code, /callbackRedirectLocation\(new URL\(request\.url\)\.searchParams\)/);
+    assert.match(code, /status: 302/);
+    assert.match(code, /"Cache-Control": "no-store"/);
+    assert.match(code, /"Referrer-Policy": "no-referrer"/);
+    assert.doesNotMatch(code, /console\.(log|error|info|warn)/);
   });
 });
 
-describe("scope: connection only, no payment-transaction handling in this callback", () => {
-  test("does not process a payment order/payment/webhook-event payload (Phase 4 scope, not this route)", () => {
-    for (const forbidden of ["razorpay_payment_id", "razorpay_order_id", "razorpay_signature"]) {
-      assert.equal(
-        code.includes(forbidden),
-        false,
-        `must not handle ${forbidden} in this callback`,
-      );
-    }
+describe("the app page completes it as the signed-in user", () => {
+  const page = readFileSync(join(dir, "../../../../app.integrations.tsx"), "utf8");
+  const fns = readFileSync(join(dir, "../../../../../lib/razorpay.functions.ts"), "utf8");
+
+  test("the page strips the code from the address bar before calling the server", () => {
+    const strip = page.indexOf("window.history.replaceState");
+    const call = page.indexOf("completeRazorpayFn({");
+    assert.ok(strip > -1 && call > -1 && strip < call);
+  });
+
+  test("completion is authenticated and bound to the session user, never a browser-sent identity", () => {
+    assert.match(
+      fns,
+      /export const completeRazorpayConnection = createServerFn\(\{ method: "POST" \}\)\s*\.middleware\(\[requireSupabaseAuth\]\)/,
+    );
+    assert.match(fns, /userId: context\.userId,\s*state: data\.state,\s*code: data\.code,/);
+    const schema = fns.slice(
+      fns.indexOf("const completeInputSchema"),
+      fns.indexOf("});", fns.indexOf("const completeInputSchema")),
+    );
+    assert.doesNotMatch(schema, /organization|business|userId|mode/i);
   });
 });

@@ -230,6 +230,13 @@ export const cancelBookingManual = createServerFn({ method: "POST" })
         },
       );
       if (cancelError) throw cancelError;
+      // Close its payment link at Razorpay too (best effort, never throws).
+      const { cancelProviderLinksForCancelledBooking } =
+        await import("@/lib/payments/payment-expiration.server");
+      await cancelProviderLinksForCancelledBooking(supabaseAdmin, {
+        organizationId,
+        bookingId: data.bookingId,
+      });
       return cancelled;
     }
 

@@ -74,3 +74,43 @@ describe("consumer wiring is additive, not hardcoded to assume every subsystem e
     assert.match(src, /voice: handlePaymentEventForVoice/);
   });
 });
+
+describe("per-connection (API-key) route", () => {
+  const conn = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "razorpay-payments.$connectionId.ts"),
+    "utf8",
+  );
+  const connCode = conn.replace(/\/\*\*[\s\S]*?\*\//g, "");
+
+  test("verifies with the connection's own secret, never the shared customer-payments secret", () => {
+    assert.match(connCode, /getConnectionWebhookSecret\(supabaseAdmin, connectionId\)/);
+    assert.doesNotMatch(
+      connCode,
+      /getCustomerPaymentsWebhookSecret|RAZORPAY_CUSTOMER_PAYMENTS_WEBHOOK_SECRET/,
+    );
+  });
+
+  test("checks the signature before processing, and scopes processing to the connection", () => {
+    const sigIdx = conn.indexOf("verifySignature(raw, signature, secret)");
+    const processIdx = conn.indexOf("processRazorpayPaymentWebhook(");
+    assert.ok(sigIdx > -1 && processIdx > sigIdx);
+    assert.match(connCode, /\{ rawBody: raw, eventId, connectionId \}/);
+  });
+
+  test("a malformed id, an unknown connection and a bad signature all get the same 401, and nothing secret is logged", () => {
+    assert.doesNotMatch(connCode, /status: 404/);
+    assert.match(connCode, /if \(!UUID\.test\(connectionId\)\) return rejected\(\);/);
+    assert.match(connCode, /if \(!secret\) return rejected\(\);/);
+    assert.match(connCode, /verifySignature\(raw, signature, secret\)\) return rejected\(\);/);
+    assert.doesNotMatch(connCode, /console\.(log|error)\([^)]*\b(raw|signature|secret)\b/);
+  });
+
+  test("both routes ask Razorpay to retry a delivery another worker is still processing", () => {
+    for (const source of [src, conn]) {
+      assert.match(
+        source,
+        /result\.outcome === "in_progress"\) return new Response\("Busy", \{ status: 503 \}\)/,
+      );
+    }
+  });
+});

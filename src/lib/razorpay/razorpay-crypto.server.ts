@@ -29,6 +29,7 @@ const VERSION_TAG = "razorpay_cred.v1";
 const ALGORITHM = "aes-256-gcm";
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
+const TAG_BYTES = 16;
 
 export class CredentialCryptoError extends Error {}
 
@@ -102,12 +103,12 @@ export function decryptCredential(stored: string): string {
   } catch {
     throw new CredentialCryptoError("Unrecognized or corrupt credential ciphertext format.");
   }
-  if (iv.length !== IV_BYTES || tag.length === 0 || ciphertext.length === 0) {
+  if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES || ciphertext.length === 0) {
     throw new CredentialCryptoError("Unrecognized or corrupt credential ciphertext format.");
   }
 
   try {
-    const decipher = createDecipheriv(ALGORITHM, key, iv);
+    const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: TAG_BYTES });
     decipher.setAuthTag(tag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     return plaintext.toString("utf8");

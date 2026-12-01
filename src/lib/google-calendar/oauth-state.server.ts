@@ -85,14 +85,21 @@ export async function consumeOAuthState(
   supabaseAdmin: Client,
   provider: string,
   state: string,
+  /** When set, only a state issued to this signed-in user is consumed (anyone else's is left untouched and refused). */
+  options: { userId?: string } = {},
 ): Promise<OAuthStateContext & { redirectTo: string | null }> {
   if (!state) throw new OAuthStateError("Missing OAuth state.");
 
-  const { data, error } = await supabaseAdmin
+  let query = supabaseAdmin
     .from("oauth_states")
     .update({ consumed_at: new Date().toISOString() })
     .eq("state", state)
-    .eq("provider", provider)
+    .eq("provider", provider);
+  if (options.userId !== undefined) {
+    if (!options.userId) throw new OAuthStateError("Missing user.");
+    query = query.eq("user_id", options.userId);
+  }
+  const { data, error } = await query
     .is("consumed_at", null)
     .gt("expires_at", new Date().toISOString())
     .select("organization_id, business_id, user_id, redirect_to")

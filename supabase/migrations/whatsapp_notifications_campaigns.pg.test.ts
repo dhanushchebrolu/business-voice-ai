@@ -163,8 +163,8 @@ before(async () => {
        'Customers agree to WhatsApp updates when booking'),
       ('${QUIET_CONN}', '${ORG}', '${QUIET_BIZ}', 'waba-2', 'pn-${QUIET_CONN}', 'connected', 'vobiz', 'ch-2', false, NULL),
       ('${OTHER_CONN}', '${OTHER_ORG}', '${OTHER_BIZ}', 'waba-3', 'pn-${OTHER_CONN}', 'connected', 'vobiz', 'ch-3', true, 'x');
-    INSERT INTO public.razorpay_connections (id, organization_id, business_id, connection_status)
-      VALUES ('${RZP}', '${ORG}', '${BIZ}', 'CONNECTED');
+    INSERT INTO public.razorpay_connections (id, organization_id, business_id, mode, auth_type, connection_status)
+      VALUES ('${RZP}', '${ORG}', '${BIZ}', 'test', 'oauth', 'CONNECTED');
     INSERT INTO public.whatsapp_templates
       (id, organization_id, whatsapp_connection_id, name, language, category, status, body_text, body_param_count, purpose)
     VALUES
@@ -405,8 +405,8 @@ describe("outbox triggers", () => {
 
       // Payment link and payment events: delayed recovery rows (the inline paths send first).
       const [pr] = rows(`INSERT INTO public.payment_requests
-        (organization_id, business_id, booking_id, razorpay_connection_id, amount_minor_units, currency, status, payment_link_url, idempotency_key)
-      VALUES ('${ORG}', '${BIZ}', '${id}', '${RZP}', 50000, 'INR', 'CREATED', 'https://rzp.io/i/x', 'pr:${id}') RETURNING id;`).filter(
+        (organization_id, business_id, booking_id, razorpay_connection_id, mode, amount_minor_units, currency, status, payment_link_url, idempotency_key)
+      VALUES ('${ORG}', '${BIZ}', '${id}', '${RZP}', 'test', 50000, 'INR', 'CREATED', 'https://rzp.io/i/x', 'pr:${id}') RETURNING id;`).filter(
         (l) => /^[0-9a-f-]{36}$/.test(l),
       );
       sql(`INSERT INTO public.payment_domain_events (event_type, organization_id, business_id, payment_request_id, booking_id)

@@ -18,21 +18,11 @@
  * does not (Orders require a separate Checkout.js frontend integration to
  * actually collect payment).
  *
- * What is NOT verified in this session (no network egress to razorpay.com
- * — see razorpay-config.server.ts's own doc comment for the identical
- * constraint on the OAuth endpoints): the exact "on behalf of a connected/
- * OAuth sub-merchant account" mechanism. This module's best-effort,
- * training-data-informed design is Bearer-token auth (using
- * getValidRazorpayAccessToken() from razorpay-connection.server.ts) plus an
- * `X-Razorpay-Account: <connected_account_id>` header — Razorpay's
- * documented general pattern for a Partner acting "on behalf of" a
- * connected account. BOTH the base URL and the account-header NAME are
- * environment-configurable (RAZORPAY_PAYMENTS_API_BASE_URL,
- * RAZORPAY_ACCOUNT_HEADER_NAME) with the verified-in-repo/best-effort
- * values only as DEFAULTS, never a forced hardcode — so this can be
- * corrected without a redesign once real credentials and live Razorpay
- * Partner OAuth documentation are available. THIS MUST BE VERIFIED AGAINST
- * LIVE RAZORPAY DOCUMENTATION BEFORE PRODUCTION USE.
+ * Authentication (razorpay.com/docs/api/authentication and the Partner
+ * OAuth docs): an API-key connection uses Basic key_id:key_secret; an OAuth
+ * connection uses only "Authorization: Bearer <access_token>". The token is
+ * already scoped to the one merchant that authorized it, so no account
+ * header is sent. RAZORPAY_PAYMENTS_API_BASE_URL only overrides the host.
  *
  * `fetchImpl` is always injectable (defaults to global fetch), matching
  * every other Razorpay/Google/Meta client module in this codebase — tests
@@ -40,15 +30,10 @@
  */
 
 const DEFAULT_API_BASE_URL = "https://api.razorpay.com/v1";
-const DEFAULT_ACCOUNT_HEADER_NAME = "X-Razorpay-Account";
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 function resolveApiBaseUrl(): string {
   return process.env["RAZORPAY_PAYMENTS_API_BASE_URL"] || DEFAULT_API_BASE_URL;
-}
-
-function resolveAccountHeaderName(): string {
-  return process.env["RAZORPAY_ACCOUNT_HEADER_NAME"] || DEFAULT_ACCOUNT_HEADER_NAME;
 }
 
 export class RazorpayPaymentsApiError extends Error {
@@ -61,9 +46,24 @@ export class RazorpayPaymentsApiError extends Error {
   }
 }
 
+/**
+ * How a request authenticates as one connected merchant: Basic key-id/secret
+ * for an API-key connection, or a Bearer token for an OAuth one. Built only by razorpay-connection.server.ts's
+ * getRazorpayApiAuth(), which checks tenant and mode first.
+ */
+export interface RazorpayApiAuth {
+  headers: Record<string, string>;
+}
+
+export function basicApiAuth(keyId: string, keySecret: string): RazorpayApiAuth {
+  return { headers: { Authorization: `Basic ${btoa(`${keyId}:${keySecret}`)}` } };
+}
+
+export function bearerApiAuth(accessToken: string): RazorpayApiAuth {
+  return { headers: { Authorization: `Bearer ${accessToken}` } };
+}
+
 export interface CreatePaymentLinkInput {
-  /** The connected merchant's Razorpay account id (razorpay_connections.razorpay_account_id), sent as the on-behalf-of header. */
-  razorpayAccountId: string;
   amountMinorUnits: number;
   currency: string;
   description: string;
@@ -73,6 +73,8 @@ export interface CreatePaymentLinkInput {
   /** Sent as Razorpay's own `reference_id` where supported, and echoed in `notes` — lets a webhook be matched back to our row defensively even if reference_id isn't a real field. */
   referenceId: string;
   notes: Record<string, string>;
+  /** Unix seconds after which Razorpay stops accepting payment (Razorpay: at least 15 minutes ahead). Omitted: Razorpay's default. */
+  expireBy?: number | undefined;
 }
 
 export interface PaymentLinkResult {
@@ -80,6 +82,8 @@ export interface PaymentLinkResult {
   paymentLinkUrl: string;
   /** Raw provider status string (e.g. "created"), opaque — callers map to their own PaymentStatus via mapProviderPaymentLinkStatus(). */
   rawStatus: string;
+  /** The link's Razorpay order, when the response already carries one. Payment events name the payment's order. */
+  orderId: string | undefined;
 }
 
 export type PaymentStatus = "CREATED" | "PENDING" | "CAPTURED" | "FAILED" | "EXPIRED" | "CANCELLED";
@@ -88,6 +92,10 @@ export interface PaymentLinkStatusResult {
   status: PaymentStatus;
   rawStatus: string;
   amountPaidMinorUnits: number | undefined;
+  currency: string | undefined;
+  orderId: string | undefined;
+  /** The captured payment on the link, when Razorpay lists one. */
+  paymentId: string | undefined;
 }
 
 /**
@@ -152,17 +160,12 @@ function mapApiErrorResponse(
 
 async function callRazorpayApi(
   path: string,
-  init: { method: "GET" | "POST"; accessToken: string; razorpayAccountId?: string; body?: unknown },
+  init: { method: "GET" | "POST"; auth: RazorpayApiAuth; body?: unknown },
   fetchImpl: typeof fetch,
 ): Promise<Record<string, unknown>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${init.accessToken}`,
-  };
-  if (init.razorpayAccountId) {
-    headers[resolveAccountHeaderName()] = init.razorpayAccountId;
-  }
+  const headers: Record<string, string> = { ...init.auth.headers };
   if (init.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
@@ -214,7 +217,7 @@ function readNumber(body: Record<string, unknown>, key: string): number | undefi
 
 /** Creates a Razorpay Payment Link for the connected merchant account. Amount must already be in integer minor units (paise for INR). */
 export async function createPaymentLink(
-  accessToken: string,
+  auth: RazorpayApiAuth,
   input: CreatePaymentLinkInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<PaymentLinkResult> {
@@ -222,8 +225,7 @@ export async function createPaymentLink(
     "/payment_links",
     {
       method: "POST",
-      accessToken,
-      razorpayAccountId: input.razorpayAccountId,
+      auth,
       body: {
         amount: input.amountMinorUnits,
         currency: input.currency,
@@ -238,8 +240,11 @@ export async function createPaymentLink(
               },
             }
           : {}),
-        notify: { sms: Boolean(input.customerPhone), email: Boolean(input.customerEmail) },
+        // Razorpay never messages the customer itself: ClickAI decides when
+        // and over which channel (WhatsApp, voice, dashboard) a link is sent.
+        notify: { sms: false, email: false },
         notes: input.notes,
+        ...(input.expireBy !== undefined ? { expire_by: input.expireBy } : {}),
       },
     },
     fetchImpl,
@@ -255,19 +260,33 @@ export async function createPaymentLink(
       false,
     );
   }
-  return { providerPaymentLinkId: id, paymentLinkUrl: shortUrl, rawStatus: status };
+  return {
+    providerPaymentLinkId: id,
+    paymentLinkUrl: shortUrl,
+    rawStatus: status,
+    orderId: readString(body, "order_id") || undefined,
+  };
+}
+
+/** The id of the captured payment Razorpay lists on a link, if any. */
+function capturedPaymentId(body: Record<string, unknown>): string | undefined {
+  const payments = body["payments"];
+  if (!Array.isArray(payments)) return undefined;
+  for (const p of payments as Record<string, unknown>[]) {
+    if (p && readString(p, "status") === "captured") return readString(p, "payment_id");
+  }
+  return undefined;
 }
 
 /** Reads back the current status of a previously-created payment link. Read-only — never mutates provider state, safe to call for a status-check tool or reconciliation sweep. */
 export async function getPaymentLinkStatus(
-  accessToken: string,
-  razorpayAccountId: string,
+  auth: RazorpayApiAuth,
   providerPaymentLinkId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<PaymentLinkStatusResult> {
   const body = await callRazorpayApi(
     `/payment_links/${encodeURIComponent(providerPaymentLinkId)}`,
-    { method: "GET", accessToken, razorpayAccountId },
+    { method: "GET", auth },
     fetchImpl,
   );
   const rawStatus = readString(body, "status");
@@ -282,5 +301,38 @@ export async function getPaymentLinkStatus(
     status: mapProviderPaymentLinkStatus(rawStatus),
     rawStatus,
     amountPaidMinorUnits: readNumber(body, "amount_paid"),
+    currency: readString(body, "currency"),
+    orderId: readString(body, "order_id") || undefined,
+    paymentId: capturedPaymentId(body),
   };
+}
+
+/**
+ * Cancels a still-open payment link so it can no longer be paid. Razorpay
+ * refuses to cancel a link that is already paid (or closed), which surfaces
+ * as a RazorpayPaymentsApiError: callers then re-read the link's status.
+ */
+export async function cancelPaymentLink(
+  auth: RazorpayApiAuth,
+  providerPaymentLinkId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const body = await callRazorpayApi(
+    `/payment_links/${encodeURIComponent(providerPaymentLinkId)}/cancel`,
+    { method: "POST", auth },
+    fetchImpl,
+  );
+  return readString(body, "status") ?? "cancelled";
+}
+
+/**
+ * Proves a set of credentials works with one read-only call (list at most one
+ * payment). Throws the mapped RazorpayPaymentsApiError otherwise. Never
+ * creates or changes anything on the merchant's account.
+ */
+export async function verifyApiAccess(
+  auth: RazorpayApiAuth,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await callRazorpayApi("/payments?count=1", { method: "GET", auth }, fetchImpl);
 }

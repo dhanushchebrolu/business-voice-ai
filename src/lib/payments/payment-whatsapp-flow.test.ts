@@ -61,6 +61,7 @@ function world(over: { notificationsEnabled?: boolean } = {}) {
         id: "booking-1",
         organization_id: "org-1",
         business_id: "biz-1",
+        service_id: "svc-1",
         status: "PENDING_PAYMENT",
         source: "voice",
         customer_name: "Priya",
@@ -69,11 +70,26 @@ function world(over: { notificationsEnabled?: boolean } = {}) {
         timezone: "Asia/Kolkata",
       },
     ],
+    // ₹500 (50000 paise): the amount this flow charges and verifies.
+    services: [
+      {
+        id: "svc-1",
+        organization_id: "org-1",
+        business_id: "biz-1",
+        name: "Cleaning",
+        price: 500,
+        currency: "INR",
+        is_active: true,
+      },
+    ],
     razorpay_connections: [
       {
         id: "rzp-conn-1",
         organization_id: "org-1",
         business_id: "biz-1",
+        mode: "test",
+        auth_type: "oauth",
+        use_for_agents: true,
         connection_status: "CONNECTED",
         razorpay_account_id: "acc_123",
         encrypted_credentials: encryptRazorpayCredential(
