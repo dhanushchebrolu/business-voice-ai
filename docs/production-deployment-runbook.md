@@ -23,33 +23,38 @@ While the hex-named binding exists (Appendix A2), never run `wrangler secret lis
 
 | #   | Blocker                                                                                                                                                                                                                   | Needed                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| B1  | **Held** since 2026-11-27: automatic builds are disabled for `klyro`, so a push to `main` or a Lovable publish no longer deploys. `main` is still older than the live code.                                               | Keep disabled; never start or retry a build by hand (step 2).                                                           |
-| B2  | The Supabase Management API lists **no backup** and point-in-time recovery **off** (2026-11-27).                                                                                                                          | A restorable backup before the first migration (step 5).                                                                |
+| B1  | **Held** since 2026-11-27: automatic builds are disabled for `klyro`, so a push to `main` or a Lovable publish no longer deploys. Since 2026-12-01 `main` (`67d6614`) is the live code.                                               | Keep disabled; never start or retry a build by hand (step 2).                                                           |
+| B2  | The Supabase Management API lists **no backup** and point-in-time recovery **off** (2026-11-27, again 2026-12-02). One manual dump exists (2026-12-01, before Razorpay; not restore-tested); it is too old for this release. | A restorable backup before the first migration (step 5).                                                                |
 | B3  | Production was read on 2026-11-27: history ended at `20261203090000` with the expected versions (since 2026-12-01 it ends at `20261207090000`, Razorpay; the four release migrations were renumbered to follow it), no mapping difference or cross-customer link, and the three migrations' starting conditions hold.                         | Rerun step 4 on the day. That read did not cover `20261209100000`.                                                      |
 | B4  | Nothing has run against real Sarvam or Vobiz (H5).                                                                                                                                                                        | Supervised tests (steps 11 to 13) before any customer is onboarded; each needs approval, a spare number and real calls. |
 | B5  | Payment eligibility for **submitting** a setup is undecided: with enforcement off (today) submission does not require payment; with it on, a paid `setup_paid` customer cannot submit without an entitlement or override. | Owner decision. Does not block deploying; do not change enforcement during the release.                                 |
 | B6  | Campaign dispatch was switched **off** on 2026-11-27 12:31 UTC (Appendix A1). The pilot call list is still off, and Smile Dental's number is enabled for outbound.                                                        | Keep dispatch off until the release is verified; switching it on is a separate approval.                                |
 | B7  | A Worker binding is _named_ with a 48-character hex string. It was typed in during the Exotel setup and is most likely an Exotel credential (not proven).                                                                 | Check and revoke it in Exotel, then remove the binding before step 6 (Appendix A2).                                     |
-| B8  | The release commit does not exist: the safety work is uncommitted, the branch is not pushed, and CI has never run on it.                                                                                                  | Step 1, each action approved.                                                                                           |
+| B8  | Settled 2026-12-02 for `b6c06b0`: pushed, CI green, preflight accepted. Any later commit (these documents included) is a new release commit: CI and preflight again. | Step 1, each action approved.                                                                                           |
 | B9  | After step 8 no earlier Worker version may be deployed. The only fallbacks are the reduced versions S1 and S0 of this release (step 15); there is no full-function rollback.                                              | The owner accepts this before step 8; S1 and S0 are uploaded and checked (steps 6 and 9b).                              |
 
 ## 1. Release branch and commit
 
-The release branch is **`feature/provisioning-phase4-master-agent`**. State on 2026-11-28:
+The release branch is **`feature/provisioning-phase4-master-agent`**. State on 2026-12-02:
 
-| Commit             | What it is                                                                                          |
-| ------------------ | --------------------------------------------------------------------------------------------------- |
-| `3b8513e`          | `main` on GitHub                                                                                    |
-| `b60b77f`          | the build live before this release                                                                  |
-| `f283458`          | head of `feature/automated-voice-provisioning` and `feature/provisioning-defect-fixes` on GitHub    |
-| `87e2ece`          | local head of the release branch (`f283458` plus one commit); **not pushed**                        |
-| the release commit | **does not exist yet**: `87e2ece` plus the uncommitted safety work in the release branch's worktree |
+| Commit    | What it is                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `67d6614` | `main` on GitHub = the live code (`klyro` `93d8e40b`, deployed 2026-12-01): `b60b77f`'s provisioning code plus Razorpay |
+| `b60b77f` | the provisioning build that went live 2026-11-25 (still a required ancestor in the preflight)                |
+| `f283458` | head of `feature/automated-voice-provisioning` and `feature/provisioning-defect-fixes` on GitHub             |
+| `4acfdf7` | the safety release before `main` was merged in                                                               |
+| `b6c06b0` | release branch head on GitHub: `4acfdf7` + `main` (`a7f97b9`) + migrations renumbered to `20261208`–`10`; CI green, preflight accepted |
 
-Do **not** release `feature/automated-voice-provisioning` (it lacks the safety work; the local branch of
-that name is also behind GitHub), `main` or `87e2ece`. `chore/remove-exotel` is not part of this release.
+A documentation commit after `b6c06b0` becomes the release commit: push it, wait for green CI and run the
+preflight again. Do **not** release `feature/automated-voice-provisioning` (it lacks the safety work),
+`main`, `4acfdf7` or anything older. `chore/remove-exotel` is not part of this release.
 
-Each of 1a and 1b needs approval. Run them in the release branch's own worktree
-(the folder `phase4-master-agent` under `.claude/worktrees`).
+Each of 1a and 1b needs approval. Since 2026-12-02 run them in **`.claude/worktrees/provisioning-on-main`**:
+its local branch `release/provisioning-on-main` holds the release (`b6c06b0` and later) and is pushed to
+the remote branch **`feature/provisioning-phase4-master-agent`**, the one the preflight checks. Do **not**
+use the old worktree `.claude/worktrees/phase4-master-agent`: its local branch stops at `4acfdf7`, behind
+the remote branch, and it holds an outdated uncommitted copy of the checklist. Committing or pushing
+from there would fork or rewind the release.
 
 ### 1a. Commit
 
@@ -61,7 +66,9 @@ git branch --show-current
 git status --short
 ```
 
-The branch must be the release branch. Read every listed path: no `.env`, secret or unrelated file.
+The branch must be `release/provisioning-on-main`, and `git status -sb` must show it neither behind
+nor diverged from `origin/feature/provisioning-phase4-master-agent`. Read every listed path: no `.env`,
+secret or unrelated file.
 
 Last, when no file will change again, write the release manifest: one hash for every file the release
 is made of (application, server, voice agent, fallbacks, scripts, migrations, gate and rollback SQL,
@@ -93,8 +100,11 @@ Never amend, squash or rebase a pushed commit (Lovable).
 Confirm step 2 first. A push of this branch deploys nothing while builds are as described there.
 
 ```powershell
-git push origin feature/provisioning-phase4-master-agent
+git push origin HEAD:refs/heads/feature/provisioning-phase4-master-agent
 ```
+
+It must be a fast-forward (the remote branch's head is an ancestor of `HEAD`). Never `--force`: if the
+push is refused, stop and find out why.
 
 ### 1c. CI, then check the commit
 
@@ -225,10 +235,12 @@ The filter only protects the screen: Wrangler also writes the full response to i
 `~/.wrangler/logs`. `versions view` prints plain-text values (including the call allowlist): never
 share its raw output.
 
-- Live version since 2026-11-27: `109bb657-a7f9-408e-873a-2339771a38b9` (the `b60b77f` build; only the dispatch
-  switch changed). Record the **full** ID actually shown as `<LIVE>`. It is for comparison and the
-  record: **after step 8 it must not be deployed again** (step 15).
-- Read on 2026-11-27: 30 bindings, compatibility date `2026-09-16`.
+- Live version since 2026-12-01 17:02 UTC: `93d8e40b-45f5-48b7-9d50-57144104af9d` (the build of `main`
+  `67d6614`). Before it: `1ae64e26-ee8a-4366-bbcb-530c6cc81375` (the `b60b77f` build plus the Razorpay
+  key) and `109bb657-a7f9-408e-873a-2339771a38b9`. Record the **full** ID actually shown as `<LIVE>`. It
+  is for comparison and the record: **after step 8 it must not be deployed again** (step 15).
+- Read on 2026-11-27: 30 bindings, compatibility date `2026-09-16`. Since 2026-12-01: 31 bindings
+  (`RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` added; `93d8e40b`'s are identical to `1ae64e26`'s).
 - Listed: `CAMPAIGN_DISPATCH_ENABLED` (set to `false`) and `OUTBOUND_PILOT_RESTRICTION` (Appendix A1;
   values cannot be read back) and the plain-text `SARVAM_OUTBOUND_TEST_ALLOWLIST`.
 - Not listed: `OUTBOUND_CALLING_DISABLED`, `KLYRO_DISPATCH_MODE` (no code reads it),
@@ -277,6 +289,9 @@ Review, do not "fix":
 
 Follow `production-backup-and-restore-rehearsal.md`. **No migration before** a backup of that day
 exists and the restore rehearsal, including the four migrations on the restored copy, has passed.
+The procedure itself passed a practice run on 2026-12-02 (R1, R2: restore identical to production,
+privileges included; four gates applied, rolled back and applied again). On the release day (R4) the
+fresh backup is restored and checked (part B steps 1–5) before step 7.
 
 - Record `<LIVE>`, `<RELEASE>`, the step 4 output and the backup's location and checksums.
 - Read step 15 now: it decides what happens if step 8 goes wrong.
@@ -627,8 +642,8 @@ If the release's protections are only refusing too much, do not switch: they fai
 
 ### Prohibited after step 8
 
-- `109bb657` (the live build before this release) and **every older version**, including `009eea99`,
-  which also switches campaign dispatch on. They dial without authorization, ignore admin holds, move
+- `93d8e40b` (the live build before this release), `1ae64e26`, `109bb657` and **every older version**,
+  including `009eea99`, which also switches campaign dispatch on. They dial without authorization, ignore admin holds, move
   suspended numbers and let jobs resume paused lines.
 - Any build of `main`, `f283458`, `87e2ece` or any commit that does not contain `<RELEASE>`.
 - **Retry build**, a manual Cloudflare build, a deploy hook, or re-enabling automatic builds while
@@ -719,7 +734,10 @@ is the latest upload. The scripts cannot see which Worker is live: check
 
 - Execute script failed or timed out: nothing changed. Read the `GATE_...` message; a lock timeout or
   "existing data changed" during traffic may be retried in a quieter moment; anything else stops the
-  release.
+  release. `NOT_APPROVED` means the approval line is not the exact phrase in the script's header
+  (`20261210090000` needs `APPLY 20261210090000 AFTER THE NEW WORKER SERVES ALL TRAFFIC`).
+- Rollback scripts (`ROLL BACK <version>`, newest first) were rehearsed on a restored copy of production
+  on 2026-12-02: data unchanged, schema back to production's, history back to `20261207090000`.
 - Result unknown (connection lost): run the read-only checks; `latest_migration` says whether it
   committed. Never rerun blindly (the script refuses a second run anyway).
 - Not undone by anything above: rows saved by the new wizard, provisioning jobs, agents registered and
@@ -733,9 +751,12 @@ Rehearsed on disposable PostgreSQL only: the four applies, verifies, refusals an
 old and new writes at each stage (`release_sequence.pg.test.ts`). The preflight script is tested with
 simulated git answers. S1 and S0 are tested in `scripts/ops/fallback.test.mjs` and were run on
 2026-11-28 in the local Workers runtime with simulated services (refusals, cron, Durable Objects,
-outbound blocking; no successful call or booking against a database). **Not** rehearsed: anything
-against production, Cloudflare or Sarvam, version overrides, switching versions, production-sized lock
-durations, the backup and restore, or a fix-forward release.
+outbound blocking; no successful call or booking against a database). On 2026-12-02 the backup
+(practice dump of production) and its local restore passed, and the four gates were applied, verified,
+rolled back and applied again on that copy of production, about 1 s each including Docker start-up
+(`production-backup-and-restore-rehearsal.md`, results). **Not** rehearsed: anything against production
+other than the read-only dump, Cloudflare or Sarvam, version overrides, switching versions, lock
+durations under live traffic, restoring over production, or a fix-forward release.
 
 Local validation of the uncommitted release worktree, 2026-11-30 (not CI; details in
 `pre-deployment-readiness-checklist.md`, "Release safety work M1 to M5"): every PostgreSQL suite in a

@@ -1,53 +1,123 @@
 # Pre-deployment readiness checklist
 
 Written 2026-11-28 for the release in `production-deployment-runbook.md`. Tick every box before step 6
-(upload); the "after deploy" column is checked in runbook steps 9 to 12. **Nothing is ticked yet.**
+(upload); the "after deploy" column is checked in runbook steps 9 to 12.
+
+**2026-12-02: the release commit changed.** Ticks below were earned on `4acfdf7` (2026-11-30) and on
+production as it was then. Since then `main` was merged in and the migrations renumbered (`b6c06b0`),
+and production moved to `93d8e40b` (Razorpay, 2026-12-01). Release identity and fallback ticks are
+reset until the final `<RELEASE>`; the proof tables and production state need confirming again on it.
 
 ## Release identity
 
-- [ ] Safety work committed on `feature/provisioning-phase4-master-agent` and pushed (runbook 1a, 1b).
-- [ ] `scripts/ops/release-manifest.json` written last, its diff reviewed, and committed (runbook 1a).
-- [ ] `Test` and `Voice agent` CI runs green for that commit (Node 22, PostgreSQL on the CI runner).
-- [ ] Pinned runtime present (`npx -y workerd@1.20261123.1 --version`, runbook 1c).
-- [ ] `node scripts/ops/release-preflight.mjs release <RELEASE>` accepted in a clean worktree.
-- [ ] `<RELEASE>` and `<LIVE>` recorded outside the repository.
+- [ ] Release committed on `feature/provisioning-phase4-master-agent` and pushed (runbook 1a, 1b).
+      Was `4acfdf7` (2026-11-30); then `b6c06b0` (2026-12-02, main merged, migrations `20261208`–`10`);
+      the documentation commit after it will be `<RELEASE>`.
+- [ ] `scripts/ops/release-manifest.json` written last, its diff reviewed, and committed (runbook 1a):
+      1,161 files at `b6c06b0`.
+- [ ] `Test` and `Voice agent` CI runs green for that commit (Node 22, PostgreSQL on the CI runner):
+      `b6c06b0`: Test run 46818153383 green (Voice agent did not run: its paths were unchanged).
+- [x] Pinned runtime present (`npx -y workerd@1.20261123.1 --version`, runbook 1c): in npm's cache.
+- [ ] `node scripts/ops/release-preflight.mjs release <RELEASE>` accepted in a clean worktree
+      (`b6c06b0` accepted 2026-12-02 in `.claude/worktrees/provisioning-on-main`).
+- [ ] `<RELEASE>` and `<LIVE>` recorded outside the repository (`<LIVE>` since 2026-12-01:
+      `93d8e40b-45f5-48b7-9d50-57144104af9d`).
 
 ## Fallback versions
 
-- [ ] `scripts/ops/fallback.test.mjs` passes on `<RELEASE>`.
-- [ ] Built with `scripts/ops/build-release.mjs`; `release-preflight.mjs fallback <RELEASE>` accepted
+- [ ] `scripts/ops/fallback.test.mjs` passes on `<RELEASE>` (21/21 on `4acfdf7`, 2026-11-30; passed in
+      the full suite on `b6c06b0`).
+- [ ] Rehearsed 2026-11-30 on `4acfdf7` with placeholder build values, nothing uploaded: build,
+      safe mode, `fallback` and `build` all accepted. On the day: built with `scripts/ops/build-release.mjs`; `release-preflight.mjs fallback <RELEASE>` accepted
       after both builds, and `build <RELEASE>` again just before the release upload (step 6).
 - [ ] `<S0>` and `<S1>` uploaded **before** `<NEW>`, ids recorded.
 - [ ] Rehearsed on a throwaway Worker without real secrets: version overrides at 0% on the hostname
       used, switching between versions, cron during a split, and a secret change while the latest upload
       is not deployed.
 - [ ] Checked at 0% after the deploy (step 9b).
-- [ ] Confirmed in Sarvam: no live agent calls `/api/public/sarvam/client-context` or an unapproved
-      tool (S1 refuses them); which hostname calls reach; lines and Sarvam-run campaigns can be paused;
-      whether the API key can be revoked and what else uses it.
+- [ ] (Partly checked, 2026-11-30.) Confirmed in Sarvam: no live agent calls
+      `/api/public/sarvam/client-context` or an unapproved tool (S1 refuses them); which hostname calls
+      reach; lines and Sarvam-run campaigns can be paused; whether the API key can be revoked and what
+      else uses it.
+
+  Checked 2026-11-30 in the Sarvam console (indus.sarvam.ai), read-only, nothing saved:
+  - Deployment "Smile Dental - Inbound" (`Smile-Denta-be071be0-703e`): Active, runs
+    `Conversatio-9c6a04cd-3334` **v5**, number …0061; Pause is offered (row menu; detail page "Pause
+    to edit"); result webhook host `clickai.in` (`/api/public/webhooks/telephony?provider=sarvam`).
+    No Sarvam-run outbound campaigns.
+  - Tools seen on the latest **drafts** (inbound "Smile Bright Dental Appointment Booking Agent" v6,
+    outbound "Smile Dental Outbound" `Smile-Denta-a17cec18-1c23` v4): every ClickAI tool is on
+    `https://clickai.in/api/public/sarvam/agent/context` or `…/agent/tools/` + one of
+    `get_business_info`, `check_availability`, `book_appointment`, `request_callback`,
+    `record_call_outcome`, all approved in S1; no `client-context`. The inbound draft also has a
+    template tool "Send Reminder" posting to `https://postman-echo.com/post` (third party, not
+    ClickAI).
+  - Live **inbound v5** (committed, viewed read-only): seven HTTP tools. Six are ClickAI and approved:
+    `clickai_business_context` → `/agent/context` (on start); `check_availability`,
+    `book_appointment`, `get_business_info`, `request_callback` (during call); `record_call_outcome`
+    (on end), all on `https://clickai.in/api/public/sarvam/agent/…`. The seventh is **`send_reminder`
+    → `POST https://postman-echo.com/post`**, runs "during call", header `Content-Type:
+application/json`, one body field `payload` that the model fills freely, "Include in context"
+    off. It is still a callable tool in the live agent. The v5 prompt tells the agent it cannot send
+    reminders, SMS, WhatsApp or e-mail and must never promise reminders; it never names the tool. No
+    call logs were checked for it being called. **Open: remove it from the agent** (needs a new
+    version and re-deploy, so the owner's approval; not done).
+    - Phase A (owner-approved, read-only): Sarvam's call view shows no tool calls at all, so
+      whether it ran can't be proven; none of the 14 calls on …0061 (Nov 13–25) mentions reminders,
+      SMS, WhatsApp or the tool. Send Reminder has no Auth entry, so the ClickAI token was never
+      attached to it.
+    - Phase B (owner-approved, done 2026-11-30): "Revert to this version" on v5 committed the
+      old draft as **v6** with the note "UNREVIEWED dual-direction draft that contains
+      send_reminder: DO NOT DEPLOY v6", then opened v7 as an exact copy of v5 (checked). Only Send
+      Reminder was removed; **v7 committed** ("v5 exactly, minus send_reminder"). Read back as
+      committed: instructions, input and output variables, settings, system tools and all six
+      ClickAI tools (fields, Body, Headers, Auth) match v5 exactly; each of the six uses Bearer auth
+      with the workspace secret `CLICKAI_API_KEY`. Sarvam then opened a new v8 draft automatically (not edited).
+      **The deployment is still on v5 (Active)**: switching it to v7 is Phase C, not done.
+    - Phase C attempt (owner-approved, **aborted**, 2026-11-30): paused "Smile Dental - Inbound" at
+      17:30:43 UTC; the console's Edit form (Actions → Edit, only while paused) accepted v7 but would
+      not continue without an availability schedule ("Select at least one day"), while the live
+      deployment has none. The owner chose to abort: the form was discarded unsaved and the
+      deployment resumed at 17:40:49 UTC (about 10 minutes unanswered). Read back: Active, agent v5,
+      +91…0061, 1 connection, Schedule "—", webhook still `clickai.in/…/telephony?provider=sarvam`.
+      No call is listed after Nov 25. **Send Reminder is still live on v5.** Next option: change only
+      `app_version` with the documented `PATCH …/deployments/{id}` that ClickAI's client already
+      uses, which sends no schedule (needs a new plan and approval).
+  - Live **outbound v2** (committed, viewed read-only): four tools, all ClickAI and approved:
+    `clickai_business_context` → `https://clickai.in/api/public/sarvam/agent/context` (on start),
+    `get_business_info` and `check_availability` (during call), `record_call_outcome` (on end) on
+    `…/agent/tools/`. No `client-context`, no third-party URL.
+  - Not verified: which of the
+    five active Sarvam API keys the Worker uses (keys can be deleted and new ones created; the console
+    shows no per-key usage).
 
 ## Safety changes approved by the owner on 2026-11-28
 
 "CPC" is `src/lib/provisioning-concurrency.test.ts`, section 10.
 
+Ticked 2026-11-30 for release commit `4acfdf7`: every proof in the tables below passed in CI run
+46380151062 (full suite, and the PostgreSQL suites with no skip) and in `release-preflight.mjs release`.
+A tick means the change is in the release and its automated proof passes, not that it was checked in
+production (that is the "After deploy" column).
+
 | Done | Change                                                                                                | Automated proof                                                             | After deploy (runbook)           |
 | ---- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------- |
-| [ ]  | Pause, closure, suspend, release and inbound-off place a hold; only an explicit action lifts it       | CPC "an admin pause is a hold nothing automatic removes"                    | 11.6                             |
-| [ ]  | Inbound off pauses the Sarvam line and reads it back; inbound on resumes it                           | CPC "inbound off is enforced on the line"                                   | 11.6                             |
-| [ ]  | Resume refuses a number whose inbound is switched off                                                 | CPC "off pauses the deployment, reads it back, and holds it"                | 11.6                             |
-| [ ]  | Active, suspended and held numbers are not reassigned                                                 | CPC "suspended numbers and closed customers"; section 8 "H1"                | 11.7 (admin page refuses)        |
-| [ ]  | The provisioning job stops on a held number that is not live                                          | CPC "the job itself stops at a held number and says why"                    | 11.6                             |
-| [ ]  | The database refuses giving a closed customer a number or switching one on, even from old code or SQL | `closed_customer_outbound_guards.pg.test.ts` "numbers of a closed customer" | 9 (`outbound_guard`), 12.6       |
+| [x]  | Pause, closure, suspend, release and inbound-off place a hold; only an explicit action lifts it       | CPC "an admin pause is a hold nothing automatic removes"                    | 11.6                             |
+| [x]  | Inbound off pauses the Sarvam line and reads it back; inbound on resumes it                           | CPC "inbound off is enforced on the line"                                   | 11.6                             |
+| [x]  | Resume refuses a number whose inbound is switched off                                                 | CPC "off pauses the deployment, reads it back, and holds it"                | 11.6                             |
+| [x]  | Active, suspended and held numbers are not reassigned                                                 | CPC "suspended numbers and closed customers"; section 8 "H1"                | 11.7 (admin page refuses)        |
+| [x]  | The provisioning job stops on a held number that is not live                                          | CPC "the job itself stops at a held number and says why"                    | 11.6                             |
+| [x]  | The database refuses giving a closed customer a number or switching one on, even from old code or SQL | `closed_customer_outbound_guards.pg.test.ts` "numbers of a closed customer" | 9 (`outbound_guard`), 12.6       |
 | [ ]  | Customers see that their line is paused or needs attention                                            | CPC (notice assertions); **screens not tested in a browser**                | 11.6, look at the customer pages |
 
 ## Fixes delivered with them
 
 | Done | Fix                                                                                      | Automated proof                                                                                                                          | After deploy (runbook) |
 | ---- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| [ ]  | A closed or ineligible customer cannot reserve an outbound call                          | `closed_customer_outbound_guards.pg.test.ts` "outbound admission and dial authorization"                                                 | 12.6                   |
-| [ ]  | Every dial path needs a one-time database authorization, and fails closed                | same file "races with a closure"; `outbound-eligibility`, `sarvam-outbound-call`, `campaign-dispatch.behaviour`, `voice-agent-api` tests | 12.4, 12.6             |
-| [ ]  | A failed pause, closure, suspend, release or inbound-off stays marked "line unconfirmed" | CPC "a failed suspend or release never looks finished or fine"                                                                           | 14 (monitor)           |
-| [ ]  | A resume Sarvam does not confirm warns and keeps the hold                                | CPC "a resume Sarvam does not confirm is reported and keeps the hold"                                                                    | 11.6                   |
+| [x]  | A closed or ineligible customer cannot reserve an outbound call                          | `closed_customer_outbound_guards.pg.test.ts` "outbound admission and dial authorization"                                                 | 12.6                   |
+| [x]  | Every dial path needs a one-time database authorization, and fails closed                | same file "races with a closure"; `outbound-eligibility`, `sarvam-outbound-call`, `campaign-dispatch.behaviour`, `voice-agent-api` tests | 12.4, 12.6             |
+| [x]  | A failed pause, closure, suspend, release or inbound-off stays marked "line unconfirmed" | CPC "a failed suspend or release never looks finished or fine"                                                                           | 14 (monitor)           |
+| [x]  | A resume Sarvam does not confirm warns and keeps the hold                                | CPC "a resume Sarvam does not confirm is reported and keeps the hold"                                                                    | 11.6                   |
 
 ## Earlier safety changes in the same release
 
@@ -56,32 +126,33 @@ owner's approval of these individually is **not recorded** here.
 
 | Done | Change                                                                                     | Automated proof                                                     |
 | ---- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| [ ]  | Activate is the only way back from a suspension, and needs an assigned, unambiguous number | section 9 "Activate: assigned, unambiguous"                         |
-| [ ]  | Direction switches check owner, lock and customer                                          | section 9 "direction switches"                                      |
-| [ ]  | Suspend and release finish only once Sarvam confirms the line is silent                    | section 8 "H2"                                                      |
-| [ ]  | Closure is saved first, pauses campaigns and lines; reopening restores nothing by itself   | section 9 "closing a customer"                                      |
-| [ ]  | The sweep continues only jobs a person started or retried under this release               | `provisioning-auto-continue.test.ts`                                |
-| [ ]  | `BYPASS_BILLING_GATES` never opens a closed customer (and must be absent in production)    | `feature-gate.server.test.ts`                                       |
-| [ ]  | Changes to one deployment are serialized; live or switched-off numbers are not changed     | sections 1, 2 and 5 of `provisioning-concurrency.test.ts`           |
-| [ ]  | A reassigned number takes nothing of its previous customer with it                         | section 7; `provisioning-isolation.test.ts`                         |
-| [ ]  | Bridge tokens are limited to one customer, job and role                                    | `operator_bridge_token_scope.pg.test.ts`, `operator-bridge.test.ts` |
-| [ ]  | The setup wizard saves once, atomically, per customer                                      | `business_setup_save.pg.test.ts`                                    |
-| [ ]  | Provisioning starts on a complete submission, never on payment                             | `onboarding-trigger.test.ts`                                        |
+| [x]  | Activate is the only way back from a suspension, and needs an assigned, unambiguous number | section 9 "Activate: assigned, unambiguous"                         |
+| [x]  | Direction switches check owner, lock and customer                                          | section 9 "direction switches"                                      |
+| [x]  | Suspend and release finish only once Sarvam confirms the line is silent                    | section 8 "H2"                                                      |
+| [x]  | Closure is saved first, pauses campaigns and lines; reopening restores nothing by itself   | section 9 "closing a customer"                                      |
+| [x]  | The sweep continues only jobs a person started or retried under this release               | `provisioning-auto-continue.test.ts`                                |
+| [x]  | `BYPASS_BILLING_GATES` never opens a closed customer (and must be absent in production)    | `feature-gate.server.test.ts`                                       |
+| [x]  | Changes to one deployment are serialized; live or switched-off numbers are not changed     | sections 1, 2 and 5 of `provisioning-concurrency.test.ts`           |
+| [x]  | A reassigned number takes nothing of its previous customer with it                         | section 7; `provisioning-isolation.test.ts`                         |
+| [x]  | Bridge tokens are limited to one customer, job and role                                    | `operator_bridge_token_scope.pg.test.ts`, `operator-bridge.test.ts` |
+| [x]  | The setup wizard saves once, atomically, per customer                                      | `business_setup_save.pg.test.ts`                                    |
+| [x]  | Provisioning starts on a complete submission, never on payment                             | `onboarding-trigger.test.ts`                                        |
 
 ## Release safety work M1 to M5 (local evidence, 2026-11-30)
 
-Built and checked in the release worktree only; **uncommitted, not pushed, no CI run yet**. "Local" is
+Committed as `4acfdf7`, pushed, CI green (runs 46380151062 and 46380151202), release preflight
+accepted. Before that, built and checked locally. "Local" is
 this Windows machine; the PostgreSQL suites ran in a disposable Docker container (PostgreSQL 18.7,
 Node 22, no network, worktree mounted read-only), the way CI runs them. Nothing touched production,
 Cloudflare, Sarvam, Exotel or Vobiz.
 
 | Done | Change                                                                                                        | Automated proof                                                                                                                                                   | Local evidence                                                                          |
 | ---- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| [ ]  | M1: release preflight, tamper checks, fallbacks, build integrity, startup smoke                               | `scripts/ops/*.test.mjs`; `release-preflight.mjs` (static checks and safety tests)                                                                                | 259/259; release, S1 and S0 started in the pinned runtime `1.20261123.1`                |
-| [ ]  | M2: Sarvam campaign emergency stop, customer closure                                                          | `sarvam-campaign-safety.test.ts`; `closed_customer_outbound_guards.pg.test.ts`                                                                                    | both pass; the PostgreSQL file ran in full (no skips)                                   |
-| [ ]  | M3: pause, opt-out, do-not-call, test-number list, final dial authorization                                   | `outbound-pause-optout.server.test.ts`; `outbound-eligibility`, `sarvam-outbound-call`, `campaign-dispatch.behaviour`; admission and do-not-call PostgreSQL files | all pass                                                                                |
-| [ ]  | M4: another customer's agent or connection is never dialled through                                           | `sarvam-outbound-call.server.test.ts`, `campaign-dispatch.behaviour.test.ts` (each fails if its guard is removed)                                                 | pass; guard-removal checked                                                             |
-| [ ]  | M5: Smile Dental is a protected live customer: ClickAI can make it quieter, never change it (see the runbook) | `src/lib/protected-customers.test.ts` (37 tests; pinned, a release safety test)                                                                                   | 37/37; each of the 37 guard sites fails the tests when removed; preflight refuses edits |
+| [x]  | M1: release preflight, tamper checks, fallbacks, build integrity, startup smoke                               | `scripts/ops/*.test.mjs`; `release-preflight.mjs` (static checks and safety tests)                                                                                | 259/259; release, S1 and S0 started in the pinned runtime `1.20261123.1`                |
+| [x]  | M2: Sarvam campaign emergency stop, customer closure                                                          | `sarvam-campaign-safety.test.ts`; `closed_customer_outbound_guards.pg.test.ts`                                                                                    | both pass; the PostgreSQL file ran in full (no skips)                                   |
+| [x]  | M3: pause, opt-out, do-not-call, test-number list, final dial authorization                                   | `outbound-pause-optout.server.test.ts`; `outbound-eligibility`, `sarvam-outbound-call`, `campaign-dispatch.behaviour`; admission and do-not-call PostgreSQL files | all pass                                                                                |
+| [x]  | M4: another customer's agent or connection is never dialled through                                           | `sarvam-outbound-call.server.test.ts`, `campaign-dispatch.behaviour.test.ts` (each fails if its guard is removed)                                                 | pass; guard-removal checked                                                             |
+| [x]  | M5: Smile Dental is a protected live customer: ClickAI can make it quieter, never change it (see the runbook) | `src/lib/protected-customers.test.ts` (37 tests; pinned, a release safety test)                                                                                   | 37/37; each of the 37 guard sites fails the tests when removed; preflight refuses edits |
 
 Validation on 2026-11-30, all local:
 
@@ -98,33 +169,63 @@ Validation on 2026-11-30, all local:
 
 ## Production state (runbook steps 2 to 4, on the day)
 
-- [ ] Automatic builds still disabled; live version is the expected one.
-- [ ] Read-only checks run and every required value holds (step 4 table).
-- [ ] `closed_customer_numbers` saved, with who will settle each line after the deploy.
-- [ ] Campaign dispatch off; `OUTBOUND_PILOT_RESTRICTION`, payment enforcement and other switches
-      recorded and unchanged.
-- [ ] `BYPASS_BILLING_GATES` absent.
-- [ ] Hex-named binding dealt with (Appendix A2).
+Read on 2026-11-30, read-only; repeat on the release day. **Out of date since 2026-12-01** (Razorpay:
+live `93d8e40b`, 31 bindings, latest migration `20261207090000`; Smile Dental re-verified after that
+deploy). On 2026-12-02 the Workers Builds API refused the Wrangler token (403), so the build switch is
+re-checked only in the dashboard.
+
+- [x] Automatic builds still disabled (dashboard switch on, no deploy hooks); live version is the
+      expected one (`109bb657`, 30 bindings, compatibility date `2026-09-16`, cron every minute).
+- [x] Read-only checks run and every required value holds (step 4 table); latest migration
+      `20261203090000`, PostgreSQL 17.6. Output kept outside the repository.
+- [x] `closed_customer_numbers` saved, with who will settle each line after the deploy: none.
+- [x] Campaign dispatch off; `OUTBOUND_PILOT_RESTRICTION`, payment enforcement and other switches
+      recorded and unchanged: `CAMPAIGN_DISPATCH_ENABLED` and `OUTBOUND_PILOT_RESTRICTION` bound
+      (values not readable), payment enforcement off, emergency stop off.
+- [x] `BYPASS_BILLING_GATES` absent.
+- [ ] **UNRESOLVED / CLEANUP DEFERRED (owner, 2026-11-30):** hex-named binding (Appendix A2). Owner, 2026-11-30, asked again: keep deferred. One
+      48-character hex-named secret; no code or git history refers to the name, so nothing reads it.
+      The Exotel API credentials page lists no API keys, so it cannot be confirmed as an Exotel
+      credential. Left untouched; no Exotel or Cloudflare change made. The runbook asks for it to be
+      removed before step 6: deploying with it in place needs the owner's explicit decision.
+- [x] Smile Dental's outbound calling switched off on …0061 before the release (owner decision,
+      2026-11-30 08:52 UTC; audited `NUMBER_OUTBOUND_SET`); inbound, deployment, agents and
+      credentials verified unchanged. `open_provisioning_jobs`: one waiting Smile Dental job
+      (`waiting_for_voice_language`, `admin_retry`) that the sweep never continues.
 
 ## Backup
 
+**Step 5: practice run passed (2026-12-02); release-day backup still open.** Production still lists no
+backup (B2). Plan: steps R1–R5 in `production-backup-and-restore-rehearsal.md`. No migration (step 7)
+may run until the backup of the day is taken and its restore checked.
+
+- [x] Practice dump and restore rehearsal (R1–R2), lock durations recorded (owner-approved,
+      2026-12-02): dump `C:\Users\chdha\clickai-backups\practice-20261202-1121`, checksums verified;
+      restore identical to production (102/102 counts, `auth.schema_migrations` 85 = 85; 179 foreign
+      keys, 0 orphans; schema and privileges byte-identical with the default-privilege step); four gates
+      applied, verified, rolled back and applied again, about 1 s each. Evidence:
+      `C:\Users\chdha\clickai-backups\r2-evidence-20261202`.
 - [ ] Backup of the day taken (`production-backup-and-restore-rehearsal.md`, part A).
 - [ ] Restore rehearsal passed, including the four migrations; durations recorded (part B).
 - [ ] Encryption keys confirmed to be in the password manager.
 
 ## Decisions and people
 
-- [ ] The owner accepts that after step 8 there is no full-function rollback: only S1, S0 and fix
+- [x] (Accepted by the owner 2026-11-30.) The owner accepts that after step 8 there is no full-function rollback: only S1, S0 and fix
       forward (runbook step 15).
-- [ ] Quiet period agreed; the person running the release and the person approving are available.
-- [ ] Emergency stop files and admin access checked.
-- [ ] The owner accepts that, while Smile Dental is protected, anything that restores or changes its
+- [ ] (Not scheduled yet, 2026-11-30.) Quiet period agreed; the person running the release and the person approving are available.
+- [x] Emergency stop files and admin access checked (2026-11-30, read-only): the stop is the
+      database setting `outbound.calling_paused`, run from the Supabase SQL editor with the
+      `docs/outbound-emergency-stop-*.sql` files (not an Admin switch). Status file: installed, private,
+      off, last changed 2026-11-20; no open or outcome-unknown outbound calls. Owner signed in to the
+      SQL editor and to ClickAI platform admin (overview and Phone numbers pages load).
+- [x] (Accepted by the owner 2026-11-30.) The owner accepts that, while Smile Dental is protected, anything that restores or changes its
       line (resume, re-enable, remove a hold, re-verify, new credential, webhook rotation, test
       callers) needs a reviewed code change and a release first; only containment works without
       one; Smile Dental itself cannot publish or roll back an agent version meanwhile (runbook,
       "Protected customers").
-- [ ] Accepted: the protection does not stop changes in the Sarvam or Vobiz consoles or by SQL.
-- [ ] Open known risks read and accepted:
+- [x] (Accepted by the owner 2026-11-30.) Accepted: the protection does not stop changes in the Sarvam or Vobiz consoles or by SQL.
+- [x] (Accepted by the owner 2026-11-30.) Open known risks read and accepted:
   - a call authorized just before a closure is still sent; calls in progress cannot be ended;
   - unconfirmed lines are not retried automatically;
   - a server crash between a Sarvam resume and the database record can leave them out of step;
