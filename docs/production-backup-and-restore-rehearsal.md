@@ -9,7 +9,8 @@ Written 2026-11-28, updated 2026-12-02 after the practice run (R1 and R2 below).
   recovery **off** (`walg_enabled` true, `backups` empty). Session notes say the project is on the Free plan.
 - **2026-12-02, R1 and R2 passed** (results below): a practice dump of production, restored locally,
   matched production exactly, and the four release migrations were applied, rolled back and applied
-  again on it. That proves the procedure, not a backup for the release day: R4 still takes a fresh one.
+  again on it. That proved the procedure. **R4 passed the same day**: release-day dump `release-20261202-1318`,
+  restored locally and checked (evidence `r4-restore-evidence-20261202`); its schema is byte-identical to R1's.
 - Older manual dump: `C:\Users\chdha\clickai-backups\clickai-prod-2026-12-01-pre-razorpay.dump`
   (2026-12-01 15:30 UTC, before `20261207090000`; `pg_dump` custom format; SHA-256 starts `89E2B844`).
   Never restored and older than Razorpay: not used for anything.
@@ -25,13 +26,13 @@ npx -y supabase@2.120.0 backups list --project-ref eorazvlmqwunmhwviocn
 
 ## Order
 
-| Step | What                                                                                                                  | Touches production     | Status                           |
-| ---- | --------------------------------------------------------------------------------------------------------------------- | ---------------------- | -------------------------------- |
-| R1   | Part A, a **practice** dump, on any quiet day                                                                         | reads only (`pg_dump`) | **passed 2026-12-02**            |
-| R2   | Part B on that dump: restore, counts, foreign keys, privileges, the four gates applied, verified, rolled back, again  | no                     | **passed 2026-12-02**            |
-| R3   | Fix what R1/R2 found (this document, the checklist), then CI and preflight on the new commit                          | no                     | documents updated; not committed |
-| R4   | Release day, in the quiet period: part A again, then part B steps 1–5 on it (restore and checks) before any migration | reads only             | open                             |
-| R5   | Only then the runbook's migration steps                                                                               | yes                    | open                             |
+| Step | What                                                                                                                  | Touches production     | Status                                          |
+| ---- | --------------------------------------------------------------------------------------------------------------------- | ---------------------- | ----------------------------------------------- |
+| R1   | Part A, a **practice** dump, on any quiet day                                                                         | reads only (`pg_dump`) | **passed 2026-12-02**                           |
+| R2   | Part B on that dump: restore, counts, foreign keys, privileges, the four gates applied, verified, rolled back, again  | no                     | **passed 2026-12-02**                           |
+| R3   | Fix what R1/R2 found (this document, the checklist), then CI and preflight on the new commit                          | no                     | **done** (`7deed55`, CI green)                  |
+| R4   | Release day, in the quiet period: part A again, then part B steps 1–5 on it (restore and checks) before any migration | reads only             | **passed 2026-12-02** (`release-20261202-1318`) |
+| R5   | Only then the runbook's migration steps                                                                               | yes                    | open                                            |
 
 Every step needs the owner's approval before it runs.
 

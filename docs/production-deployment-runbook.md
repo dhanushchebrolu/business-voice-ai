@@ -16,20 +16,20 @@ Never: merge to `main`, `supabase db push`, `wrangler deploy`, `wrangler rollbac
 `wrangler triggers deploy`, deploy a version prohibited by step 15, rewrite pushed git history, change
 payment enforcement, outbound switches or environment variables, touch Smile Dental or Smile Dental 1
 outside the approved tests, buy a number, activate a campaign, or start or retry a Cloudflare build.
-While the hex-named binding exists (Appendix A2), never run `wrangler secret list` or
-`versions view` unfiltered. Never use `supabase db query --linked` as a read-only check (step 4).
+The hex-named binding (Appendix A2) was deleted on 2026-12-02, but versions older than `8d829f5b` still
+carry it: never run `wrangler secret list` or `versions view` unfiltered. Never use `supabase db query --linked` as a read-only check (step 4).
 
 ## 0. Blockers to settle before starting
 
 | #   | Blocker                                                                                                                                                                                                                   | Needed                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | B1  | **Held** since 2026-11-27: automatic builds are disabled for `klyro`, so a push to `main` or a Lovable publish no longer deploys. Since 2026-12-01 `main` (`67d6614`) is the live code.                                               | Keep disabled; never start or retry a build by hand (step 2).                                                           |
-| B2  | The Supabase Management API lists **no backup** and point-in-time recovery **off** (2026-11-27, again 2026-12-02). One manual dump exists (2026-12-01, before Razorpay; not restore-tested); it is too old for this release. | A restorable backup before the first migration (step 5).                                                                |
-| B3  | Production was read on 2026-11-27: history ended at `20261203090000` with the expected versions (since 2026-12-01 it ends at `20261207090000`, Razorpay; the four release migrations were renumbered to follow it), no mapping difference or cross-customer link, and the three migrations' starting conditions hold.                         | Rerun step 4 on the day. That read did not cover `20261209100000`.                                                      |
+| B2  | The Supabase Management API lists **no backup** and point-in-time recovery **off** (2026-11-27, again 2026-12-02). Settled for this release on 2026-12-02: release-day dump `release-20261202-1318` taken (R4) and restored locally, identical to production. Its second, encrypted copy on another device is postponed (owner); it exists on the internal disk only. | A restorable backup before the first migration (step 5).                                                                |
+| B3  | Step 4 read again on 2026-12-02 (after the Razorpay release): every required value holds, the four release migrations are unapplied (result kept outside the repository). Earlier read 2026-11-27: history ended at `20261203090000` with the expected versions (since 2026-12-01 it ends at `20261207090000`, Razorpay; the four release migrations were renumbered to follow it), no mapping difference or cross-customer link, and the three migrations' starting conditions hold.                         | Rerun step 4 on the day. That read did not cover `20261209100000`.                                                      |
 | B4  | Nothing has run against real Sarvam or Vobiz (H5).                                                                                                                                                                        | Supervised tests (steps 11 to 13) before any customer is onboarded; each needs approval, a spare number and real calls. |
 | B5  | Payment eligibility for **submitting** a setup is undecided: with enforcement off (today) submission does not require payment; with it on, a paid `setup_paid` customer cannot submit without an entitlement or override. | Owner decision. Does not block deploying; do not change enforcement during the release.                                 |
 | B6  | Campaign dispatch was switched **off** on 2026-11-27 12:31 UTC (Appendix A1). The pilot call list is still off, and Smile Dental's number is enabled for outbound.                                                        | Keep dispatch off until the release is verified; switching it on is a separate approval.                                |
-| B7  | A Worker binding is _named_ with a 48-character hex string. It was typed in during the Exotel setup and is most likely an Exotel credential (not proven).                                                                 | Check and revoke it in Exotel, then remove the binding before step 6 (Appendix A2).                                     |
+| B7  | Settled 2026-12-02 10:10 UTC: the hex-named secret (most likely an Exotel credential typed as a name) was **permanently deleted** in the dashboard (owner-approved), which deployed `8d829f5b` (Appendix A2). Versions before it still carry it. | Done (Exotel lists no API key to revoke). Never roll back to a version before `8d829f5b` (step 15). |
 | B8  | Settled 2026-12-02 for `b6c06b0`: pushed, CI green, preflight accepted. Any later commit (these documents included) is a new release commit: CI and preflight again. | Step 1, each action approved.                                                                                           |
 | B9  | After step 8 no earlier Worker version may be deployed. The only fallbacks are the reduced versions S1 and S0 of this release (step 15); there is no full-function rollback.                                              | The owner accepts this before step 8; S1 and S0 are uploaded and checked (steps 6 and 9b).                              |
 
@@ -39,7 +39,7 @@ The release branch is **`feature/provisioning-phase4-master-agent`**. State on 2
 
 | Commit    | What it is                                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------------------------ |
-| `67d6614` | `main` on GitHub = the live code (`klyro` `93d8e40b`, deployed 2026-12-01): `b60b77f`'s provisioning code plus Razorpay |
+| `67d6614` | `main` on GitHub = the live code: `b60b77f`'s provisioning code plus Razorpay (`klyro` `93d8e40b` 2026-12-01; since 2026-12-02 the same code as `8d829f5b`, B7 removed) |
 | `b60b77f` | the provisioning build that went live 2026-11-25 (still a required ancestor in the preflight)                |
 | `f283458` | head of `feature/automated-voice-provisioning` and `feature/provisioning-defect-fixes` on GitHub             |
 | `4acfdf7` | the safety release before `main` was merged in                                                               |
@@ -235,12 +235,17 @@ The filter only protects the screen: Wrangler also writes the full response to i
 `~/.wrangler/logs`. `versions view` prints plain-text values (including the call allowlist): never
 share its raw output.
 
-- Live version since 2026-12-01 17:02 UTC: `93d8e40b-45f5-48b7-9d50-57144104af9d` (the build of `main`
-  `67d6614`). Before it: `1ae64e26-ee8a-4366-bbcb-530c6cc81375` (the `b60b77f` build plus the Razorpay
-  key) and `109bb657-a7f9-408e-873a-2339771a38b9`. Record the **full** ID actually shown as `<LIVE>`. It
-  is for comparison and the record: **after step 8 it must not be deployed again** (step 15).
-- Read on 2026-11-27: 30 bindings, compatibility date `2026-09-16`. Since 2026-12-01: 31 bindings
-  (`RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` added; `93d8e40b`'s are identical to `1ae64e26`'s).
+- Live version since 2026-12-02 10:10:01 UTC: `8d829f5b-209e-48cc-822c-76640cf52660`, made by the
+  dashboard's "Delete & Deploy" of the B7 secret (Appendix A2). It is `93d8e40b` (the build of `main`
+  `67d6614`, live since 2026-12-01 17:02 UTC) minus that one secret: same script etag and handlers, same
+  plain-text values, same runtime. Before them: `1ae64e26-ee8a-4366-bbcb-530c6cc81375` (the `b60b77f`
+  build plus the Razorpay key) and `109bb657-a7f9-408e-873a-2339771a38b9`. Record the **full** ID
+  actually shown as `<LIVE>`. It is for comparison and the record: **after step 8 it must not be
+  deployed again** (step 15).
+- **Never roll back to `93d8e40b`, `1ae64e26` or any older version**, before or after the release: they
+  still carry the B7 secret. There is no earlier version to return to before step 8.
+- Bindings: 30 on 2026-11-27; 31 from 2026-12-01 (`RAZORPAY_CREDENTIAL_ENCRYPTION_KEY` added); **30**
+  since 2026-12-02 (B7 removed, nothing added). Compatibility date `2026-09-16`.
 - Listed: `CAMPAIGN_DISPATCH_ENABLED` (set to `false`) and `OUTBOUND_PILOT_RESTRICTION` (Appendix A1;
   values cannot be read back) and the plain-text `SARVAM_OUTBOUND_TEST_ALLOWLIST`.
 - Not listed: `OUTBOUND_CALLING_DISABLED`, `KLYRO_DISPATCH_MODE` (no code reads it),
@@ -642,8 +647,9 @@ If the release's protections are only refusing too much, do not switch: they fai
 
 ### Prohibited after step 8
 
-- `93d8e40b` (the live build before this release), `1ae64e26`, `109bb657` and **every older version**,
-  including `009eea99`, which also switches campaign dispatch on. They dial without authorization, ignore admin holds, move
+- `8d829f5b` (the live build before this release), `93d8e40b`, `1ae64e26`, `109bb657` and **every older
+  version**, including `009eea99`, which also switches campaign dispatch on. `93d8e40b` and older also
+  carry the deleted B7 secret. They dial without authorization, ignore admin holds, move
   suspended numbers and let jobs resume paused lines.
 - Any build of `main`, `f283458`, `87e2ece` or any commit that does not contain `<RELEASE>`.
 - **Retry build**, a manual Cloudflare build, a deploy hook, or re-enabling automatic builds while
@@ -820,3 +826,14 @@ code, git commit or local setting contains the string. ClickAI has held no Exote
    scratch files and browser screenshots, the one PowerShell history line. Old Cloudflare versions keep the name, so revoking
    is the real fix.
 7. Record the outcome in `docs/architecture/saas-scale-plan.md` section 5.
+
+**Outcome, 2026-12-02 (owner-approved):** step 1 found no API key in the Exotel console (2026-11-30), so
+steps 2–3 had nothing to act on. The name appears in no code, document or git history of any branch;
+nothing reads it. Step 4: deleted in the dashboard (Production → Variables and Secrets → the hex-named
+row → Delete → "Delete & Deploy"; its confirmation named only that secret). Cloudflare deployed the
+result at once: `8d829f5b-209e-48cc-822c-76640cf52660`, 100% of traffic from 10:10:01 UTC, source
+"dash", message "Deleted Secret binding …". Verified read only afterwards: 31 → 30 bindings, the only
+one removed the hex-named `secret_text`, none added, no hex-named binding left; script etag and
+handlers, plain-text values and runtime (compatibility `2026-09-16`, flags) identical to `93d8e40b`;
+cron `* * * * *`; `app.clickai.in` and `clickai.in` HTTP 200; a live tail saw 2 requests and 1 cron run,
+all `ok`, 0 exceptions, 0 error logs, all on `8d829f5b`. Step 5 is now the rule in step 3 and step 15.

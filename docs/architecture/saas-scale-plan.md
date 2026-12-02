@@ -100,7 +100,7 @@ Partitioning of event tables (`call_logs`, webhook events, transcript segments) 
 ## 5. Security risks
 
 1. **Service-role isolation in code** (Section 1, item 5). Mitigation: a lint/test that every `supabaseAdmin` query in a tenant path filters by an `organization_id` derived from the authenticated session or a Klyro-issued identifier.
-2. **Unexplained Worker secret** named `6142eeca…` (48 hex chars), added alone via wrangler on 2026-09-16 09:03 UTC, read by no code. Likely a value pasted as a name. Not deleted (owner decision).
+2. **Unexplained Worker secret** named `6142eeca…` (48 hex chars), added alone via wrangler on 2026-09-16 09:03 UTC, read by no code. Likely a value pasted as a name. **Deleted 2026-12-02** (owner-approved, dashboard), which deployed Worker version `8d829f5b` (same code, 30 bindings); older versions still carry it, so never roll back past it (`production-deployment-runbook.md`, Appendix A2).
 3. **`PLATFORM_ADMIN_BOOTSTRAP_SECRET`** still set after an admin exists (bootstrap works once; low risk, removable).
 4. **Shared provider applications**: disabled until isolation is documented (Section 2).
 5. **No consent records** for outbound voice campaigns (requirement: consent, DND, calling windows) before any campaign is armed.

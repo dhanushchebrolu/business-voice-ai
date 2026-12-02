@@ -5,7 +5,8 @@ Written 2026-11-28 for the release in `production-deployment-runbook.md`. Tick e
 
 **2026-12-02: the release commit changed.** Ticks below were earned on `4acfdf7` (2026-11-30) and on
 production as it was then. Since then `main` was merged in and the migrations renumbered (`b6c06b0`),
-and production moved to `93d8e40b` (Razorpay, 2026-12-01). Release identity and fallback ticks are
+and production moved to `93d8e40b` (Razorpay, 2026-12-01), then to `8d829f5b` (same code, B7 secret
+deleted, 2026-12-02). Release identity and fallback ticks are
 reset until the final `<RELEASE>`; the proof tables and production state need confirming again on it.
 
 ## Release identity
@@ -20,8 +21,8 @@ reset until the final `<RELEASE>`; the proof tables and production state need co
 - [x] Pinned runtime present (`npx -y workerd@1.20261123.1 --version`, runbook 1c): in npm's cache.
 - [ ] `node scripts/ops/release-preflight.mjs release <RELEASE>` accepted in a clean worktree
       (`b6c06b0` accepted 2026-12-02 in `.claude/worktrees/provisioning-on-main`).
-- [ ] `<RELEASE>` and `<LIVE>` recorded outside the repository (`<LIVE>` since 2026-12-01:
-      `93d8e40b-45f5-48b7-9d50-57144104af9d`).
+- [ ] `<RELEASE>` and `<LIVE>` recorded outside the repository (`<LIVE>` since 2026-12-02 10:10:01 UTC:
+      `8d829f5b-209e-48cc-822c-76640cf52660`; never roll back to `93d8e40b`, `1ae64e26` or older).
 
 ## Fallback versions
 
@@ -169,25 +170,31 @@ Validation on 2026-11-30, all local:
 
 ## Production state (runbook steps 2 to 4, on the day)
 
-Read on 2026-11-30, read-only; repeat on the release day. **Out of date since 2026-12-01** (Razorpay:
-live `93d8e40b`, 31 bindings, latest migration `20261207090000`; Smile Dental re-verified after that
-deploy). On 2026-12-02 the Workers Builds API refused the Wrangler token (403), so the build switch is
-re-checked only in the dashboard.
+Read again on 2026-12-02, read-only (first read 2026-11-30); repeat after any production change before
+step 6. The Workers Builds API refuses the Wrangler token (403), so the build switches are read in the
+dashboard.
 
-- [x] Automatic builds still disabled (dashboard switch on, no deploy hooks); live version is the
-      expected one (`109bb657`, 30 bindings, compatibility date `2026-09-16`, cron every minute).
-- [x] Read-only checks run and every required value holds (step 4 table); latest migration
-      `20261203090000`, PostgreSQL 17.6. Output kept outside the repository.
+- [x] Automatic builds still disabled: production "Disable builds" on, no deploy hooks, "Builds for
+      Preview branches" off (dashboard, 2026-12-02). Live version as expected: `8d829f5b` at 100%
+      (deployed 2026-12-02 10:10:01 UTC by the B7 deletion), 30 bindings, compatibility date
+      `2026-09-16`, cron every minute, no other upload since.
+- [x] Read-only checks run and every required value holds (step 4 table), 2026-12-02: system identifier
+      `7678069749886157684`, PostgreSQL 17.6, latest migration `20261207090000`, the 13 versions since
+      `20261123090000` exactly the repository's, the four release migrations unapplied (outbound guard
+      `false`/`0`), payment enforcement and emergency stop off, 0 bridge tokens, no mapping difference.
+      Smile Dental's numbers fingerprint is now `a40e2a77…` (outbound off and the 2026-12-01
+      re-verification); agents, businesses and credentials unchanged. Output kept outside the repository.
 - [x] `closed_customer_numbers` saved, with who will settle each line after the deploy: none.
 - [x] Campaign dispatch off; `OUTBOUND_PILOT_RESTRICTION`, payment enforcement and other switches
       recorded and unchanged: `CAMPAIGN_DISPATCH_ENABLED` and `OUTBOUND_PILOT_RESTRICTION` bound
       (values not readable), payment enforcement off, emergency stop off.
 - [x] `BYPASS_BILLING_GATES` absent.
-- [ ] **UNRESOLVED / CLEANUP DEFERRED (owner, 2026-11-30):** hex-named binding (Appendix A2). Owner, 2026-11-30, asked again: keep deferred. One
-      48-character hex-named secret; no code or git history refers to the name, so nothing reads it.
-      The Exotel API credentials page lists no API keys, so it cannot be confirmed as an Exotel
-      credential. Left untouched; no Exotel or Cloudflare change made. The runbook asks for it to be
-      removed before step 6: deploying with it in place needs the owner's explicit decision.
+- [x] Hex-named binding (B7, Appendix A2) **permanently deleted** 2026-12-02 (owner-approved; deferred on
+      2026-11-30, then decided before step 6). No code or git history refers to the name; the Exotel
+      console lists no API key to revoke. Dashboard "Delete & Deploy" deployed `8d829f5b`: 31 → 30
+      bindings (only that secret removed), code identical to `93d8e40b` (script etag and handlers),
+      same plain-text values and runtime; sites HTTP 200; live tail 2 requests + 1 cron, all `ok`, 0
+      exceptions. Never roll back to `93d8e40b`, `1ae64e26` or older: they still carry it.
 - [x] Smile Dental's outbound calling switched off on …0061 before the release (owner decision,
       2026-11-30 08:52 UTC; audited `NUMBER_OUTBOUND_SET`); inbound, deployment, agents and
       credentials verified unchanged. `open_provisioning_jobs`: one waiting Smile Dental job
@@ -195,9 +202,8 @@ re-checked only in the dashboard.
 
 ## Backup
 
-**Step 5: practice run passed (2026-12-02); release-day backup still open.** Production still lists no
-backup (B2). Plan: steps R1–R5 in `production-backup-and-restore-rehearsal.md`. No migration (step 7)
-may run until the backup of the day is taken and its restore checked.
+**Step 5: done 2026-12-02 (R1–R4).** Production still lists no backup of its own (B2). If production
+changes before step 7, take and check a new backup of that day first.
 
 - [x] Practice dump and restore rehearsal (R1–R2), lock durations recorded (owner-approved,
       2026-12-02): dump `C:\Users\chdha\clickai-backups\practice-20261202-1121`, checksums verified;
@@ -205,8 +211,16 @@ may run until the backup of the day is taken and its restore checked.
       keys, 0 orphans; schema and privileges byte-identical with the default-privilege step); four gates
       applied, verified, rolled back and applied again, about 1 s each. Evidence:
       `C:\Users\chdha\clickai-backups\r2-evidence-20261202`.
-- [ ] Backup of the day taken (`production-backup-and-restore-rehearsal.md`, part A).
-- [ ] Restore rehearsal passed, including the four migrations; durations recorded (part B).
+- [x] Backup of the day taken (R4, owner-approved, 2026-12-02 13:18 local):
+      `C:\Users\chdha\clickai-backups\release-20261202-1318`, pre-check passed (production, read only,
+      `20261207090000`, PostgreSQL 17.6), 8 checksums verified; `schema.sql` byte-identical to R1's.
+- [x] Restore checked (part B steps 1–5 on the R4 dump): 102/102 counts, `auth.schema_migrations` 85 =
+      85, history 87 rows ending `20261207090000`, 179 foreign keys 0 failing, schema and privileges
+      byte-identical. The four migrations were applied, rolled back and applied again on the R1 copy,
+      whose schema is byte-identical to R4's; durations about 1 s each. Evidence:
+      `C:\Users\chdha\clickai-backups\r4-restore-evidence-20261202`.
+- [ ] Second, encrypted copy on another device: **postponed by the owner (2026-12-02)**; the backups
+      are on the internal disk only (`D:` is the same disk).
 - [ ] Encryption keys confirmed to be in the password manager.
 
 ## Decisions and people
