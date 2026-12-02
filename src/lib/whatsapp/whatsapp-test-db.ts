@@ -398,11 +398,26 @@ export function createFakeDb(seed: Record<string, Row[]> = {}, options: FakeDbOp
     return { data: null, error: null };
   }
 
+  /** Mirrors public.reclaim_payment_webhook_event (20261207090000), minus the lease clock: an unfinished event without an error is always in progress here. */
+  function reclaimPaymentWebhookEvent(args: Record<string, unknown>): Result {
+    const row = table("payment_webhook_events").find(
+      (r) => r["provider"] === args["_provider"] && r["event_id"] === args["_event_id"],
+    );
+    if (!row) return { data: "missing", error: null };
+    if (row["processed_at"]) return { data: "processed", error: null };
+    if (!row["error"]) return { data: "in_progress", error: null };
+    row["error"] = null;
+    row["attempts"] = Number(row["attempts"] ?? 1) + 1;
+    return { data: "claimed", error: null };
+  }
+
   const client = {
     rpc(name: string, args: Record<string, unknown>) {
       log.push({ table: `rpc:${name}`, op: "rpc" });
       if (name === "enqueue_whatsapp_notification")
         return Promise.resolve(enqueueNotification(args));
+      if (name === "reclaim_payment_webhook_event")
+        return Promise.resolve(reclaimPaymentWebhookEvent(args));
       return Promise.resolve({
         data: null,
         error: { code: "42883", message: `fake db: no rpc ${name}` },

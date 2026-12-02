@@ -79,17 +79,25 @@ export interface CreatePaymentRequestInput {
   idempotencyKey: string;
   /** Opaque key/value pairs echoed back by the provider on its webhook payload where supported — used to help (never solely trust) tying a webhook event back to our own record. */
   notes: Record<string, string>;
+  /** When the provider must stop accepting payment for this request. Omitted: the provider's default. */
+  expiresAt?: Date | undefined;
 }
 
 export interface PaymentRequestResult {
   providerPaymentLinkId: string;
   paymentLinkUrl: string;
   status: PaymentStatus;
+  providerOrderId: string | undefined;
 }
 
 export interface PaymentRequestStatusResult {
   status: PaymentStatus;
+  /** The provider's own status string (e.g. "paid"), for callers that act on it. */
+  rawStatus: string;
   amountPaidMinorUnits: number | undefined;
+  currency: string | undefined;
+  providerOrderId: string | undefined;
+  providerPaymentId: string | undefined;
 }
 
 /**
@@ -135,4 +143,7 @@ export interface PaymentProvider {
 
   /** Reads back the current server-verified status of a previously-created payment request. Read-only. */
   getPaymentRequestStatus(providerPaymentLinkId: string): Promise<PaymentRequestStatusResult>;
+
+  /** Closes a still-open payment request at the provider so it can no longer be paid. */
+  cancelPaymentRequest(providerPaymentLinkId: string): Promise<void>;
 }

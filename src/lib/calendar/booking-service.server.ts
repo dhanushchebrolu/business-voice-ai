@@ -615,6 +615,15 @@ export async function cancelBooking(
     throw rpcError;
   }
 
+  // The RPC closed any open payment request; close its link at Razorpay too
+  // (best effort, never throws), so the customer can no longer pay it.
+  const { cancelProviderLinksForCancelledBooking } =
+    await import("../payments/payment-expiration.server.ts");
+  await cancelProviderLinksForCancelledBooking(supabaseAdmin, {
+    organizationId: input.organizationId,
+    bookingId: input.bookingId,
+  });
+
   if (cancelled.google_event_id && provider && input.calendarId) {
     try {
       await provider.deleteEvent(input.calendarId, cancelled.google_event_id);

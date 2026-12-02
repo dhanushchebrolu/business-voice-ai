@@ -45,6 +45,10 @@ function makeFakeSupabase(script: { result: unknown }[]) {
         calls.push({ table, method: "neq", args: a });
         return self;
       },
+      is: (...a: unknown[]) => {
+        calls.push({ table, method: "is", args: a });
+        return self;
+      },
       not: (...a: unknown[]) => {
         calls.push({ table, method: "not", args: a });
         return self;
@@ -1027,6 +1031,7 @@ describe("cancelBooking", () => {
           error: null,
         },
       }, // cancel_booking_atomic RPC
+      { result: { data: [], error: null } }, // its CANCELLED payment requests: none with a link
     ]);
     let deleted = false;
     const provider = fakeProvider({
@@ -1042,13 +1047,23 @@ describe("cancelBooking", () => {
     });
     assert.equal(result.status, "CANCELLED");
     assert.equal(deleted, true);
-    assert.equal(calls.length, 1);
     assert.equal(calls[0]!.table, "cancel_booking_atomic");
     assert.deepEqual(calls[0]!.args[0], {
       p_organization_id: "org-1",
       p_booking_id: "booking-1",
       p_reason: null,
     });
+    // Then: only this organization's booking's closed, never-paid requests
+    // are looked up, to cancel their links at Razorpay.
+    const lookup = calls.slice(1).map((c) => [c.table, c.method, ...c.args]);
+    assert.deepEqual(lookup, [
+      ["payment_requests", "select", "*"],
+      ["payment_requests", "eq", "organization_id", "org-1"],
+      ["payment_requests", "eq", "booking_id", "booking-1"],
+      ["payment_requests", "eq", "status", "CANCELLED"],
+      ["payment_requests", "is", "captured_at", null],
+      ["payment_requests", "then"],
+    ]);
   });
 
   test("cancelling a booking whose Google event is already gone still succeeds (idempotent)", async () => {

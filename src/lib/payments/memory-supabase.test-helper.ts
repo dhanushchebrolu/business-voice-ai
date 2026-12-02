@@ -1,6 +1,6 @@
 /**
  * A tiny in-memory stand-in for the supabase-js query builder, for
- * behavioral tests: insert / select / update with eq / neq / in filters,
+ * behavioral tests: insert / upsert / select / update with eq / neq / in filters,
  * single / maybeSingle, unique constraints (reported as Postgres 23505) and
  * scripted rpc functions. Only what the provisioning and webhook code uses.
  */
@@ -43,8 +43,9 @@ export function memorySupabase(opts: {
 
   function builder(table: string) {
     const filters: Filter[] = [];
-    let op: "select" | "insert" | "update" = "select";
+    let op: "select" | "insert" | "update" | "upsert" = "select";
     let payload: Row | null = null;
+    let conflictColumns: string[] = ["id"];
     let returning = false;
     let mode: "many" | "single" | "maybeSingle" | "count" = "many";
     let limit = Number.POSITIVE_INFINITY;
@@ -61,7 +62,14 @@ export function memorySupabase(opts: {
         return { data: null, error };
       }
       let result: Row[] = [];
-      if (op === "insert") {
+      const existing =
+        op === "upsert"
+          ? rows().find((r) => conflictColumns.every((c) => r[c] === payload![c]))
+          : undefined;
+      if (existing) {
+        Object.assign(existing, payload, { updated_at: new Date().toISOString() });
+        result = [existing];
+      } else if (op === "insert" || op === "upsert") {
         const row: Row = {
           id: `id_${++seq}`,
           created_at: new Date().toISOString(),
@@ -154,6 +162,12 @@ export function memorySupabase(opts: {
       insert(p: Row) {
         op = "insert";
         payload = p;
+        return b;
+      },
+      upsert(p: Row, options?: { onConflict?: string }) {
+        op = "upsert";
+        payload = p;
+        conflictColumns = options?.onConflict?.split(",") ?? ["id"];
         return b;
       },
       update(p: Row) {

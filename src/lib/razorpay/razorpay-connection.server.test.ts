@@ -71,10 +71,24 @@ function makeFakeSupabase(script: { table: string; op: string; result: unknown }
           };
         },
         update(payload: unknown) {
-          return {
-            eq: (col: string, val: unknown) =>
-              Promise.resolve(next(table, "update", payload, { [col]: val })),
+          // Chainable (eq/neq/select/maybeSingle) and consumed once, when awaited.
+          const where: Record<string, unknown> = {};
+          const u = {
+            eq(col: string, val: unknown) {
+              where[col] = val;
+              return u;
+            },
+            neq(col: string, val: unknown) {
+              where[`not:${col}`] = val;
+              return u;
+            },
+            select: () => u,
+            maybeSingle: () => u,
+            then(resolve: (v: unknown) => void, reject: (e: unknown) => void) {
+              return Promise.resolve(next(table, "update", payload, where)).then(resolve, reject);
+            },
           };
+          return u;
         },
       };
       return chain;
@@ -95,9 +109,31 @@ function fakeFetchSequence(responses: { status: number; body: unknown }[]): type
   }) as unknown as typeof fetch;
 }
 
+/** Scripted re-reads that find the row unchanged (no other worker refreshed). */
+function unchangedRereads(encrypted: string) {
+  return Array.from({ length: 3 }, () => ({
+    table: "razorpay_connections",
+    op: "select.maybeSingle",
+    result: {
+      data: {
+        encrypted_credentials: encrypted,
+        token_expires_at: new Date(Date.now() - 1000).toISOString(),
+        connection_status: "CONNECTED",
+      },
+      error: null,
+    },
+  }));
+}
+
 describe("completeRazorpayOAuth", () => {
   test("exchanges the code and stores an encrypted credential with CONNECTED status", async () => {
     const { client, calls } = makeFakeSupabase([
+      // No earlier connection of this mode.
+      {
+        table: "razorpay_connections",
+        op: "select.maybeSingle",
+        result: { data: null, error: null },
+      },
       {
         table: "razorpay_connections",
         op: "upsert.single",
@@ -118,12 +154,12 @@ describe("completeRazorpayOAuth", () => {
 
     const result = await completeRazorpayOAuth(
       client,
-      { organizationId: "org-1", businessId: "biz-1", code: "auth-code" },
+      { organizationId: "org-1", businessId: "biz-1", mode: "live", code: "auth-code" },
       fetchImpl,
     );
 
     assert.deepEqual(result, { connectionId: "conn-1" });
-    const upsertCall = calls[0]!;
+    const upsertCall = calls.find((c) => c.op === "upsert.single")!;
     const payload = upsertCall.args[0] as Record<string, unknown>;
     assert.equal(payload["connection_status"], "CONNECTED");
     assert.equal(payload["razorpay_account_id"], "acc_ABC123");
@@ -143,6 +179,7 @@ describe("completeRazorpayOAuth", () => {
         completeRazorpayOAuth(client, {
           organizationId: "org-1",
           businessId: "biz-1",
+          mode: "live",
           code: "c",
         }),
       (err: unknown) => {
@@ -160,7 +197,7 @@ describe("completeRazorpayOAuth", () => {
       () =>
         completeRazorpayOAuth(
           client,
-          { organizationId: "org-1", businessId: "biz-1", code: "bad-code" },
+          { organizationId: "org-1", businessId: "biz-1", mode: "live", code: "bad-code" },
           fetchImpl,
         ),
       (err: unknown) => {
@@ -322,6 +359,8 @@ describe("getValidRazorpayAccessToken", () => {
           error: null,
         },
       },
+      // invalid_grant: re-read up to 3 times in case another worker rotated the token.
+      ...unchangedRereads(encrypted),
       { table: "razorpay_connections", op: "update", result: { error: null } },
     ]);
     const fetchImpl = fakeFetchSequence([{ status: 400, body: { error: "invalid_grant" } }]);
@@ -334,8 +373,14 @@ describe("getValidRazorpayAccessToken", () => {
         return true;
       },
     );
-    const updatePayload = calls[1]!.args[0] as Record<string, unknown>;
-    assert.equal(updatePayload["connection_status"], "REAUTH_REQUIRED");
+    const update = calls[4]!;
+    assert.equal(update.op, "update");
+    assert.equal(
+      (update.args[0] as Record<string, unknown>)["connection_status"],
+      "REAUTH_REQUIRED",
+    );
+    // Only over the credentials that failed, never over a pair another worker stored.
+    assert.deepEqual(update.args[1], { id: "conn-1", encrypted_credentials: encrypted });
   });
 
   test("rejects for a disconnected connection without any network call", async () => {
@@ -388,6 +433,8 @@ describe("getValidRazorpayAccessToken", () => {
           error: null,
         },
       },
+      // invalid_grant: re-read up to 3 times in case another worker rotated the token.
+      ...unchangedRereads(encrypted),
       { table: "razorpay_connections", op: "update", result: { error: null } },
     ]);
     const fetchImpl = fakeFetchSequence([{ status: 400, body: { error: "invalid_grant" } }]);
@@ -491,6 +538,8 @@ describe("verifyRazorpayConnection", () => {
           error: null,
         },
       },
+      // invalid_grant: re-read up to 3 times in case another worker rotated the token.
+      ...unchangedRereads(encrypted),
       { table: "razorpay_connections", op: "update", result: { error: null } },
     ]);
     const fetchImpl = fakeFetchSequence([{ status: 400, body: { error: "invalid_grant" } }]);

@@ -281,7 +281,7 @@ const TOOL_REGISTRY: Record<string, ToolDefinition> = {
     schema: {
       name: "request_payment",
       description:
-        "Create a payment request (a Razorpay payment link) for a payment-required booking and send it to the customer over WhatsApp. This does NOT mark the payment as received — the customer must actually pay, and only a verified webhook confirms that. Amount is in the smallest currency unit (e.g. paise for INR, so ₹500 is 50000).",
+        "Create a payment request (a Razorpay payment link) for a payment-required booking and send it to the customer over WhatsApp. This does NOT mark the payment as received — the customer must actually pay, and only a verified webhook confirms that. The amount is always the booked service's current price, set by the server: leave amountMinorUnits out.",
       input_schema: {
         type: "object",
         properties: {
@@ -292,20 +292,19 @@ const TOOL_REGISTRY: Record<string, ToolDefinition> = {
           },
           amountMinorUnits: {
             type: "integer",
-            description: "Amount to charge, in the smallest currency unit (e.g. paise).",
+            description:
+              "Optional. Leave it out: the server charges the service's current price and refuses any other figure.",
           },
           currency: { type: "string", description: "ISO currency code, defaults to INR." },
           description: { type: "string" },
         },
-        required: ["bookingId", "amountMinorUnits"],
+        required: ["bookingId"],
       },
     },
     async execute(supabaseAdmin, ctx, input) {
       const bookingId = str(input, "bookingId");
       const amountMinorUnits = num(input, "amountMinorUnits");
-      if (!bookingId || amountMinorUnits === undefined || amountMinorUnits <= 0) {
-        return invalidInput("bookingId and a positive amountMinorUnits are required.");
-      }
+      if (!bookingId) return invalidInput("bookingId is required.");
       const result = await request_payment(
         supabaseAdmin,
         {
