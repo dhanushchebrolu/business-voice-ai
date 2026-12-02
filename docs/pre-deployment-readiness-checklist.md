@@ -52,7 +52,18 @@ reset until the final `<RELEASE>`; the proof tables and production state need co
   - Not covered: the `clickai.in` hostname (step 9b checks it on the day) and a secret change while
     the latest upload is not deployed. A new cron trigger took about 10 minutes to fire the first
     time (not relevant to `klyro`, whose trigger exists).
-- [ ] Checked at 0% after the deploy (step 9b).
+  - `clickai.in` hostname: proven on `klyro` itself by step 9b (2026-12-02, next item). Still not
+    rehearsed: a secret change while the latest upload is not deployed (covered only by the runbook's
+    ban on secret or variable changes while a fallback is deployed).
+- [x] Checked at 0% after the deploy (step 9b): 2026-12-02 15:40–15:44 UTC on `klyro`, release
+      `de760cc4` at 100% in every deployment. With the override header on `clickai.in`: `<S1>`
+      `0d51307a` answered `GET /auth` and an unauthenticated `POST /api/public/operator/mcp` with
+      `503` + `x-clickai-mode: safe` (also on `app.clickai.in`) and passed the unauthenticated agent
+      context `POST` to the application (`401`, no mode header); `<S0>` `728085d6` answered all three with
+      `503` + `x-clickai-mode: stub`. Requests without the header got `200`/`401`/`401` throughout. All
+      6 cron ticks (including one during each split) ran on `de760cc4`; 0 exceptions. After
+      `de760cc4` alone at 100% (15:42:17 UTC) both overrides were ignored; the version list was
+      unchanged.
 - [ ] (Partly checked, 2026-11-30.) Confirmed in Sarvam: no live agent calls
       `/api/public/sarvam/client-context` or an unapproved tool (S1 refuses them); which hostname calls
       reach; lines and Sarvam-run campaigns can be paused; whether the API key can be revoked and what

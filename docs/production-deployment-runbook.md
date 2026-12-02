@@ -470,6 +470,12 @@ version is in the deployment: after the final deploy above, an override for `<S1
 ignored and the release answers. Keeping each split between cron ticks is optional extra caution.
 Not rehearsed: the `clickai.in` hostname itself (this step checks it).
 
+**Done 2026-12-02 15:40–15:44 UTC on `klyro`: passed.** `<S1>` answered `/auth` and an unauthenticated
+`POST /api/public/operator/mcp` with `503` + `x-clickai-mode: safe` (also on `app.clickai.in`) and the
+agent context `POST` with the application's `401`; `<S0>` answered all three with `x-clickai-mode: stub`.
+Without the header nothing changed; every cron tick, including one during each split, ran on the
+release; after the final deploy both overrides were ignored.
+
 ## 10. Dashboard, wizard, then the guard
 
 On an approved test account (not a protected or real customer; a new sign-up is a production write
