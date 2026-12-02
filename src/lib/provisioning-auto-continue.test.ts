@@ -290,6 +290,14 @@ describe("what never resumes a job", () => {
       assert.equal(h.mock.calls.create, 0);
     });
 
+  test("a job started by the verified setup-fee payment continues when the admin saves the voice", async () => {
+    const { db, held } = untouched();
+    const h = harness(db);
+    await h.run(db.client, { organizationId: ORG, trigger: "setup_fee" });
+    assert.equal(job(db)["current_step"], "waiting_for_voice_language");
+    await h.step("voice saved", saveVoice(db, held.voice), "waiting_for_number");
+  });
+
   test("writes by calls and by the job itself, and other customers' changes", async () => {
     const h = await waitingForOutboundAuth();
     table(h.db, "sarvam_agent_integrations")[0]!["last_used_at"] = "2026-11-28T11:00:00Z";

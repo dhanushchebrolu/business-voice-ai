@@ -598,7 +598,7 @@
     "src/lib/protected-customers.ts": "85d231ad5f56a2b69af9f0c11ffa9ffb05c4ace407c0b49f283de74819502e34",
     "src/lib/provisioning-admin.functions.test.ts": "8268d6271dd1b69e28234efaf49bde72242f8413cc7aba9dc086e6efa25c66fd",
     "src/lib/provisioning-admin.functions.ts": "17aae2d58ea6571aa5763f80b9b0a81ea02fecd3d7f620c7e5e39fc50594d849",
-    "src/lib/provisioning-auto-continue.test.ts": "83fb33a90e5de1d935c3f132bc70868f16dceaa0e84d2518f71cf989d1d883e3",
+    "src/lib/provisioning-auto-continue.test.ts": "b0bad5646192bc903fc176d6e91ea8d2cc5297a5d7a6bb4c85ef77e81e281bbd",
     "src/lib/provisioning-closure.test.ts": "8210e07195df32a141bef3bee24a4190cf0b9ad346279629417a2d4d8008cfbc",
     "src/lib/provisioning-concurrency.test.ts": "f7677cea54d0beef7302248c6d58dfa24f00be2225aa8f77bdebde827919dcbc",
     "src/lib/provisioning-hardening.test.ts": "453d30204a0834012ae70e18e62375d4e20c5da80e1c57c8eb9e0bfaa6519275",
