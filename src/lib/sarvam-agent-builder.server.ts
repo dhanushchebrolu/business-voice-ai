@@ -1,0 +1,504 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
+import {
+  BridgeError,
+  authenticateBridge,
+  getWorkOrder,
+  issueBridgeToken,
+  reportToolsCreated,
+  submitAgentResult,
+  type BridgeAuth,
+  type WorkOrderDeps,
+} from "./operator-bridge.server.ts";
+import { CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
+import { SarvamMcpError, type SarvamMcp } from "./sarvam-mcp.server.ts";
+import { sanitizeDiagnostic } from "./voice-provisioning-job.ts";
+
+/**
+ * Builds a customer's inbound Sarvam agent from its work order, server-side, with no AI
+ * operator in the loop: the same recipe the operator bridge hands an MCP client
+ * (getWorkOrder), executed deterministically over ClickAI's own Sarvam MCP connection.
+ *
+ * Every run starts from what Sarvam holds now, so it is safe to press again at any point:
+ *   credential  ClickAI credential issued and stored as the customer's Sarvam secret (once)
+ *   agent       found by its deterministic name, else cloned from the COMMITTED master
+ *   voice       the voice/language overlay re-applied (fixes drift)
+ *   prompt      replaced only when the work order says so and the draft differs
+ *   tools       six tools created or corrected (url, lifecycle, agent_ref), then enabled/disabled
+ *   readback    the draft read back and checked
+ *   report      reportToolsCreated (bridge checks: master version, ownership, one agent)
+ *   credentials every tool must carry the customer's secret. Sarvam refuses to attach a
+ *               secret through its MCP (server-side URL allow-list, tested 2026-12-03), so
+ *               the first run stops here and the admin selects it in the Sarvam console
+ *   commit      commit, read the committed version back, check every tool again
+ *   register    submitAgentResult (fingerprint must equal the work order now) -> the pipeline
+ *               continues by itself: deployment, number, verification, activation
+ *
+ * Secret values: the customer's credential is generated and handed to Sarvam inside this
+ * function; it is never returned, logged or stored in plaintext by ClickAI.
+ * Inbound only. shortcut: two admins pressing at the same moment could both clone; the
+ * name re-check after a create turns that into a "two agents with this name" stop for a
+ * person instead of silent duplicates; add a run lease if this is ever automated on a timer.
+ */
+
+type Admin = SupabaseClient<Database>;
+type Json = Record<string, unknown>;
+
+export type BuildStepStatus = "done" | "skipped" | "needs_action" | "failed";
+export interface BuildStep {
+  key: string;
+  status: BuildStepStatus;
+  detail: string;
+}
+export interface BuildResult {
+  outcome: "registered" | "waiting_for_console_credentials" | "needs_sarvam_sign_in" | "failed";
+  agentId: string | null;
+  version: number | null;
+  steps: BuildStep[];
+  /** What a person has to do next, in plain words; null when nothing. */
+  nextAction: string | null;
+}
+
+interface StoredTool {
+  id: string;
+  name: string;
+  enabled?: boolean;
+  tool_kind?: string;
+  connector_config?: {
+    url?: string;
+    method?: string;
+    lifecycle?: string;
+    timeout_seconds?: number;
+    body?: { name?: string; type?: string; value?: unknown }[];
+    auth?: { type?: string; token?: { secret_id?: string } } | null;
+  };
+}
+
+const decodeEntities = (s: string) =>
+  s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+
+const staticBody = (t: StoredTool | undefined, name: string) =>
+  t?.connector_config?.body?.find((b) => b?.name === name && b?.type === "static")?.value;
+
+/** The fields whose drift would break a call; the rest is left as Sarvam stores it. */
+function toolDiffers(stored: StoredTool, spec: { connectorConfig: Json }, ref: string) {
+  const want = spec.connectorConfig as {
+    url?: string;
+    method?: string;
+    lifecycle?: string;
+    timeout_seconds?: number;
+  };
+  const c = stored.connector_config ?? {};
+  return (
+    c.url !== want.url ||
+    (want.method ?? "POST") !== (c.method ?? "POST") ||
+    (want.lifecycle ?? "run") !== (c.lifecycle ?? "run") ||
+    (want.timeout_seconds !== undefined && c.timeout_seconds !== want.timeout_seconds) ||
+    staticBody(stored, "agent_ref") !== ref
+  );
+}
+
+type BridgeAuthOk = Extract<BridgeAuth, { ok: true }>;
+
+/** A single-use bridge identity for this run, checked exactly like an operator's token. */
+async function internalBridgeAuth(
+  admin: Admin,
+  actor: string,
+  runId: string,
+): Promise<BridgeAuthOk> {
+  const issued = await issueBridgeToken(admin, { createdBy: actor, runId, role: "inbound" });
+  const auth = await authenticateBridge(admin, `Bearer ${issued.token}`);
+  if (!auth.ok) throw new BridgeError("conflict", `internal bridge token refused (${auth.reason})`);
+  return auth;
+}
+
+export async function buildCustomerAgent(
+  admin: Admin,
+  input: {
+    runId: string;
+    actor: string;
+    mcp: SarvamMcp;
+    deps: WorkOrderDeps;
+    /** Tests only: the bridge identity to report with. Default: a fresh internal token. */
+    bridgeAuth?: () => Promise<BridgeAuthOk>;
+  },
+): Promise<BuildResult> {
+  const { runId, actor, mcp, deps } = input;
+  const steps: BuildStep[] = [];
+  const step = (key: string, status: BuildStepStatus, detail: string) => {
+    steps.push({ key, status, detail: sanitizeDiagnostic(detail, 400) });
+  };
+  let agentId: string | null = null;
+  let version: number | null = null;
+  const finish = async (
+    outcome: BuildResult["outcome"],
+    nextAction: string | null,
+  ): Promise<BuildResult> => {
+    const result = { outcome, agentId, version, steps, nextAction };
+    const { data: run } = await admin
+      .from("provisioning_runs")
+      .select("organization_id")
+      .eq("id", runId)
+      .maybeSingle();
+    if (run) {
+      const { error } = await admin.from("provisioning_run_events").insert({
+        run_id: runId,
+        organization_id: run.organization_id,
+        step: "creating_agent",
+        event: "agent_builder_run",
+        detail: { via: "agent_builder", actor, outcome, agentId, version, steps } as never,
+      });
+      if (error) console.error("agent_builder:event_write_failed", error.message);
+    }
+    return result;
+  };
+
+  try {
+    // Credential first: the pipeline waits on it before the agent step.
+    let order = await getWorkOrder(admin, runId, deps);
+    const secrets =
+      (
+        (await mcp.call("secrets", { operation: "list" })) as {
+          items?: { id: string; name: string }[];
+        }
+      ).items ?? [];
+    let secret = secrets.find((s) => s.name === order.credentialSecretName) ?? null;
+    if (secret && order.credentialIssued)
+      step("credential", "skipped", `Sarvam secret ${secret.name} already exists`);
+    else {
+      const { data: agentRow, error } = await admin
+        .from("agent_configs")
+        .select("id, sarvam_app_id")
+        .eq("organization_id", order.customerId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!agentRow) throw new BridgeError("not_ready", "The customer has no agent record yet.");
+      if (agentRow.sarvam_app_id) {
+        step(
+          "credential",
+          "failed",
+          "an agent is already registered; ClickAI will not rotate its credential here",
+        );
+        return finish(
+          "failed",
+          "Check the customer's integration credential on the Provisioning page.",
+        );
+      }
+      const { issueIntegrationCredential } =
+        await import("./sarvam-integration-credential.server.ts");
+      const issued = await issueIntegrationCredential(admin, {
+        organizationId: order.customerId,
+        agentConfigId: agentRow.id,
+        role: "inbound",
+        createdBy: actor,
+      });
+      // The only place the raw token goes: straight to Sarvam's secret store.
+      const stored = (await mcp.call("configure_secret", {
+        name: order.credentialSecretName,
+        value: issued.token,
+      })) as { id?: string; name?: string };
+      if (!stored?.id) throw new SarvamMcpError("Sarvam did not return the secret id", 502);
+      secret = { id: stored.id, name: order.credentialSecretName };
+      step(
+        "credential",
+        "done",
+        `credential ${issued.prefix}… issued and stored as Sarvam secret ${secret.name}`,
+      );
+      await deps
+        .resume(order.customerId, actor)
+        .catch((e) => console.error("agent_builder:resume_failed", (e as Error).message));
+      order = await getWorkOrder(admin, runId, deps);
+    }
+
+    // Agent: one per customer, by its deterministic name.
+    const findByName = async () => {
+      const list = (await mcp.call("agents", { operation: "list", fetch_all: true })) as {
+        items?: { app_id: string; app_name: string }[];
+      };
+      return (list.items ?? []).filter((a) => a.app_name === order.agentName);
+    };
+    let matches = order.reportedAgentId ? [{ app_id: order.reportedAgentId }] : await findByName();
+    if (matches.length > 1) {
+      step("agent", "failed", `${matches.length} Sarvam agents are named ${order.agentName}`);
+      return finish(
+        "failed",
+        `Keep one Sarvam agent named ${order.agentName} and archive the others, then build again.`,
+      );
+    }
+    const master = order.master.agentId;
+    if (!master) {
+      step("agent", "failed", "no master agent is configured in ClickAI");
+      return finish("failed", "Set the master agent in the Worker configuration.");
+    }
+    if (matches.length === 1) {
+      agentId = matches[0]!.app_id;
+      step("agent", "skipped", `reusing ${agentId}`);
+    } else {
+      try {
+        const created = (await mcp.call("configure_agent", {
+          name: order.clone.configureAgent.name,
+          clone_from: master,
+          clone_version: order.master.version,
+          ...(order.clone.configureAgent.config
+            ? { config: order.clone.configureAgent.config }
+            : {}),
+        })) as { app_id?: string; id?: string; agent_id?: string };
+        agentId = created.app_id ?? created.agent_id ?? created.id ?? null;
+      } catch (e) {
+        if (!(e as SarvamMcpError).outcomeUnknown) throw e;
+      }
+      // Answer lost, or confirm there is exactly one: look again before anything else.
+      matches = await findByName();
+      if (matches.length !== 1) {
+        step(
+          "agent",
+          "failed",
+          matches.length
+            ? `${matches.length} agents now carry this name`
+            : "the clone outcome is unknown and no agent was found",
+        );
+        return finish(
+          "failed",
+          matches.length
+            ? `Keep one Sarvam agent named ${order.agentName}, then build again.`
+            : "Build again.",
+        );
+      }
+      agentId = matches[0]!.app_id;
+      step("agent", "done", `cloned ${master} v${order.master.version} as ${agentId}`);
+    }
+    if (agentId === master || agentId === deps.outboundMasterAgentAppId) {
+      step("agent", "failed", "resolved to a master template");
+      return finish("failed", "The customer's agent must be its own copy, never the master.");
+    }
+
+    // Voice and languages: a merge, so re-applying is harmless and repairs drift.
+    const overlay = order.clone.configureAgent.config;
+    if (overlay) {
+      await mcp.call("configure_agent", { agent_id: agentId, config: overlay });
+      step("voice_language", "done", "voice and languages applied");
+    } else step("voice_language", "skipped", "no saved voice and languages (master's kept)");
+
+    // Prompt.
+    if (order.clone.prompt.action === "replace_prompt") {
+      const got = (await mcp.call("agents", {
+        operation: "get",
+        id: agentId,
+        params: { include: ["prompt_text"] },
+      })) as {
+        prompt_text?: {
+          initial_state_name?: string;
+          states?: Record<string, { instructions?: string; prompt_sha?: string }>;
+        };
+      };
+      const st = got.prompt_text?.states?.[got.prompt_text?.initial_state_name ?? "start"];
+      const current = st?.instructions ?? "";
+      if (decodeEntities(current) === order.clone.prompt.text)
+        step("prompt", "skipped", "already the customer's prompt");
+      else {
+        await mcp.call("configure_agent", {
+          agent_id: agentId,
+          ...(current
+            ? {
+                prompt_edits: [{ old_text: current, new_text: order.clone.prompt.text }],
+                expected_prompt_sha: st?.prompt_sha,
+              }
+            : { prompt_append: order.clone.prompt.text }),
+        });
+        step("prompt", "done", "prompt replaced with the customer's");
+      }
+    } else step("prompt", "skipped", "the master's committed prompt is this customer's");
+
+    // Tools.
+    const readTools = async (appVersion?: number) =>
+      (
+        (
+          (await mcp.call("agents", {
+            operation: "get",
+            id: agentId,
+            params: { include: ["tools"], ...(appVersion ? { app_version: appVersion } : {}) },
+          })) as { tools?: StoredTool[] }
+        ).tools ?? []
+      ).filter((t) => t.tool_kind !== "core");
+    let tools = await readTools();
+    const changed: string[] = [];
+    for (const spec of order.tools) {
+      const existing = tools.find((t) => t.name === spec.name);
+      if (existing && !toolDiffers(existing, spec, order.agentRef)) continue;
+      await mcp.call("configure_app_tool", {
+        agent_id: agentId,
+        tool_type: spec.toolType,
+        name: spec.name,
+        description: spec.description,
+        connector_config: spec.connectorConfig,
+        ...(existing ? { tool_id: existing.id } : {}),
+      });
+      changed.push(`${existing ? "updated" : "created"} ${spec.name}`);
+    }
+    const enable = order.tools.filter((t) => t.enabled).map((t) => t.name);
+    const disable = order.tools.filter((t) => !t.enabled).map((t) => t.name);
+    await mcp.call("agents", { operation: "set_tools", id: agentId, params: { enable, disable } });
+    step(
+      "tools",
+      changed.length ? "done" : "skipped",
+      changed.length ? changed.join(", ") : "all six present and correct",
+    );
+
+    // Read back the draft.
+    tools = await readTools();
+    const wrong = order.tools.filter((spec) => {
+      const t = tools.find((x) => x.name === spec.name);
+      return !t || toolDiffers(t, spec, order.agentRef) || (t.enabled ?? true) !== spec.enabled;
+    });
+    if (wrong.length) {
+      step(
+        "readback",
+        "failed",
+        `draft does not match the work order: ${wrong.map((t) => t.name).join(", ")}`,
+      );
+      return finish("failed", "Build again; if it repeats, check the tools in the Sarvam console.");
+    }
+    step("readback", "done", "draft matches the work order");
+
+    // Report (bridge rules decide; idempotent). One internal token, revoked at the end.
+    const auth = await (input.bridgeAuth ?? (() => internalBridgeAuth(admin, actor, runId)))();
+    try {
+      const reported = await reportToolsCreated(
+        admin,
+        {
+          workOrderId: runId,
+          appId: agentId,
+          clonedFrom: { agentId: master, version: order.master.version },
+          tools: [...CLICKAI_TOOL_NAMES],
+        },
+        auth,
+        deps,
+      );
+      step(
+        "report",
+        reported.status === "recorded" ? "done" : "skipped",
+        `tools reported for ${agentId}`,
+      );
+
+      // Credentials on every tool (selected in the console; Sarvam's MCP cannot attach them).
+      const noAuth = order.tools.filter((spec) => {
+        const t = tools.find((x) => x.name === spec.name);
+        return t?.connector_config?.auth?.token?.secret_id !== secret!.id;
+      });
+      if (noAuth.length) {
+        step(
+          "credentials",
+          "needs_action",
+          `no ${secret!.name} credential on: ${noAuth.map((t) => t.name).join(", ")}`,
+        );
+        return await finish(
+          "waiting_for_console_credentials",
+          `In the Sarvam console open agent ${agentId}; on each of these tools select the credential "${secret!.name}" and save: ${noAuth.map((t) => t.name).join(", ")}. Do not commit. Then press "Build agent" again.`,
+        );
+      }
+      step("credentials", "done", `all six tools use ${secret!.name}`);
+
+      // Commit, then check the frozen version.
+      const committed = (await mcp.call("agents", { operation: "commit", id: agentId })) as {
+        app_version?: number;
+        version?: number;
+      };
+      version = committed.app_version ?? committed.version ?? null;
+      if (!version) {
+        const v = (await mcp.call("agents", {
+          operation: "get",
+          id: agentId,
+          params: { include: ["versions"] },
+        })) as {
+          versions?: { app_version: number; status: string }[];
+        };
+        version =
+          Math.max(
+            0,
+            ...(v.versions ?? []).filter((x) => x.status !== "draft").map((x) => x.app_version),
+          ) || null;
+      }
+      if (!version) {
+        step("commit", "failed", "no committed version found after the commit");
+        return await finish("failed", "Build again.");
+      }
+      step("commit", "done", `committed version ${version}`);
+      const frozen = await readTools(version);
+      const evidence = order.tools.map((spec) => {
+        const t = frozen.find((x) => x.name === spec.name);
+        const ok =
+          t &&
+          !toolDiffers(t, spec, order.agentRef) &&
+          t.connector_config?.auth?.token?.secret_id === secret!.id;
+        return {
+          name: spec.name,
+          authType: ok ? String(t!.connector_config!.auth!.type ?? "none") : "none",
+          agentRef: String(staticBody(t, "agent_ref") ?? ""),
+        };
+      });
+      const bad = evidence.filter((e) => e.authType === "none").map((e) => e.name);
+      if (bad.length) {
+        step(
+          "verify",
+          "failed",
+          `committed version ${version} is missing the credential or settings on: ${bad.join(", ")}`,
+        );
+        return await finish(
+          "failed",
+          "Fix those tools on the draft in the Sarvam console, then build again.",
+        );
+      }
+      step(
+        "verify",
+        "done",
+        `committed version ${version} read back: six tools, credential and agent_ref correct`,
+      );
+
+      const submitted = await submitAgentResult(
+        admin,
+        {
+          workOrderId: runId,
+          appId: agentId,
+          version,
+          fingerprint: order.fingerprint,
+          toolAuth: evidence,
+        },
+        auth,
+        deps,
+      );
+      step(
+        "register",
+        "done",
+        `agent registered (${submitted.status}); provisioning continues with deployment and verification`,
+      );
+      return await finish("registered", null);
+    } finally {
+      await admin
+        .from("operator_bridge_tokens")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("id", auth.tokenId)
+        .is("revoked_at", null);
+    }
+  } catch (e) {
+    const err = e as SarvamMcpError & BridgeError;
+    if (e instanceof SarvamMcpError && err.status === 401) {
+      step("sarvam", "needs_action", err.message);
+      return finish(
+        "needs_sarvam_sign_in",
+        "Connect Sarvam on the Provisioning page, then build again.",
+      );
+    }
+    step(
+      "error",
+      "failed",
+      e instanceof BridgeError || e instanceof SarvamMcpError ? err.message : "unexpected error",
+    );
+    if (!(e instanceof BridgeError) && !(e instanceof SarvamMcpError))
+      console.error("agent_builder:failed", (e as Error).message);
+    return finish("failed", "Build again. Everything done so far is kept and reused.");
+  }
+}

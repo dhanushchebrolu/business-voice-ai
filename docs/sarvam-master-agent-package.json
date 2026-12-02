@@ -146,7 +146,15 @@
     },
     "llm_config": {
       "agent_config": {
-        "supported_languages": ["English", "Hindi"]
+        "supported_languages": ["English", "Hindi"],
+        "enable_lid": true
+      }
+    },
+    "tool_runner_parameters": {
+      "parameters": {
+        "change_output_language": {
+          "allowed_languages": ["English", "Hindi"]
+        }
       }
     },
     "text_to_speech_config": {

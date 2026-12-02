@@ -118,13 +118,18 @@ describe("no credential ever reaches the operator's AI client", () => {
     assert.equal(db.tables["sarvam_agent_integrations"]!.length, before, "nothing issued");
   });
 
-  test("only the admin screen's server function can create one", () => {
+  // The server-side agent builder also issues one, handing it straight to Sarvam's secret
+  // store with no AI client involved (sarvam-agent-builder.test.ts checks it leaks nowhere).
+  test("only the admin screen's server function and the server-side builder can create one", () => {
     const dir = dirname(fileURLToPath(import.meta.url));
     const callers = (readdirSync(dir, { recursive: true }) as string[])
       .filter((f) => f.endsWith(".ts") && !f.includes(".test"))
       .filter((f) => f !== "sarvam-integration-credential.server.ts")
       .filter((f) => /\bissueIntegrationCredential\(/.test(readFileSync(join(dir, f), "utf8")));
-    assert.deepEqual(callers, ["sarvam-integration.functions.ts"]);
+    assert.deepEqual(callers.sort(), [
+      "sarvam-agent-builder.server.ts",
+      "sarvam-integration.functions.ts",
+    ]);
   });
 
   test("a whole operator session: no response, event, job record or table holds the raw value", async () => {

@@ -15,6 +15,7 @@ import {
 } from "@/components/app/primitives";
 import { Input } from "@/components/ui/input";
 import { OperatorBridgePanel } from "@/components/admin/OperatorBridgePanel";
+import { SarvamAgentBuilderPanel } from "@/components/admin/SarvamAgentBuilderPanel";
 
 export const Route = createFileRoute("/admin/provisioning/")({
   component: ProvisioningQueue,
@@ -45,6 +46,7 @@ function ProvisioningQueue() {
         title="Provisioning"
         description="Each customer's dedicated Sarvam agent, deployment and number. The latest provisioning job per customer."
       />
+      <SarvamAgentBuilderPanel />
       <OperatorBridgePanel />
       <div className="flex flex-wrap items-center gap-2">
         <Input

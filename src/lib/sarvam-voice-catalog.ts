@@ -48,6 +48,9 @@ export const MAX_EXTRA_REGIONAL = 2;
  */
 export const NO_SWITCH_TOOL_TARGET: readonly SarvamLanguageName[] = ["Assamese"];
 
+/** The voice on the universal master agent (v2): Simran, Hinglish support agent (v4, native English + Hindi). */
+export const MASTER_AGENT_VOICE_ID = "01a0cf17-12bd-7de3-9df0-f607db604d52";
+
 export interface SarvamVoice {
   internalId: string;
   name: string;
@@ -164,7 +167,18 @@ export function sarvamAgentConfigPatch(s: ValidatedVoiceLanguageSettings) {
       lid_supported_languages: languages,
       enable_language_identification: s.autoLanguageSwitch,
     },
-    llm_config: { agent_config: { supported_languages: languages } },
+    // A clone keeps the master's values for these two (English + Hindi, LID on) unless
+    // overlaid: both seen on master v2, read back 2026-12-03.
+    llm_config: {
+      agent_config: { supported_languages: languages, enable_lid: s.autoLanguageSwitch },
+    },
+    tool_runner_parameters: {
+      parameters: {
+        change_output_language: {
+          allowed_languages: languages.filter((l) => !NO_SWITCH_TOOL_TARGET.includes(l)),
+        },
+      },
+    },
     text_to_speech_config: { config_version: "2.0", internal_id: s.voice.internalId },
   };
 }
@@ -191,5 +205,11 @@ export function suggestVoiceLanguageDefaults(primaryLanguageCode: string | null 
 } {
   const defaultLanguage = sarvamLanguageFromCode(primaryLanguageCode) ?? "English";
   const voices = voicesForLanguages([defaultLanguage, ...ALWAYS_ALLOWED]);
-  return { defaultLanguage, voiceInternalId: voices[0]?.internalId ?? null };
+  // The master agent's support voice first; otherwise the catalog order picked e.g. a kids' storyteller.
+  const native = voices.filter((v) => v.nativeLanguages.includes(defaultLanguage));
+  const pick =
+    native.find((v) => v.internalId === MASTER_AGENT_VOICE_ID) ??
+    native.find((v) => /support/i.test(v.name)) ??
+    voices[0];
+  return { defaultLanguage, voiceInternalId: pick?.internalId ?? null };
 }

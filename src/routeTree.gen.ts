@@ -99,6 +99,7 @@ import { Route as AppCampaignsCampaignIdEditRouteImport } from './routes/app.cam
 import { Route as ApiPublicIntegrationsGoogleCalendarCallbackRouteImport } from './routes/api/public/integrations/google-calendar/callback'
 import { Route as ApiPublicIntegrationsInstagramCallbackRouteImport } from './routes/api/public/integrations/instagram/callback'
 import { Route as ApiPublicIntegrationsRazorpayCallbackRouteImport } from './routes/api/public/integrations/razorpay/callback'
+import { Route as ApiPublicIntegrationsSarvamCallbackRouteImport } from './routes/api/public/integrations/sarvam/callback'
 import { Route as ApiPublicSarvamAgentContextRouteImport } from './routes/api/public/sarvam/agent/context'
 import { Route as ApiPublicWebhooksExotelMediaTokenRouteImport } from './routes/api/public/webhooks/exotel.media-token'
 import { Route as ApiPublicWebhooksRazorpayPaymentsConnectionIdRouteImport } from './routes/api/public/webhooks/razorpay-payments.$connectionId'
@@ -580,6 +581,12 @@ const ApiPublicIntegrationsRazorpayCallbackRoute =
     path: '/api/public/integrations/razorpay/callback',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicIntegrationsSarvamCallbackRoute =
+  ApiPublicIntegrationsSarvamCallbackRouteImport.update({
+    id: '/api/public/integrations/sarvam/callback',
+    path: '/api/public/integrations/sarvam/callback',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicSarvamAgentContextRoute =
   ApiPublicSarvamAgentContextRouteImport.update({
     id: '/api/public/sarvam/agent/context',
@@ -696,6 +703,7 @@ export interface FileRoutesByFullPath {
   '/api/public/integrations/google-calendar/callback': typeof ApiPublicIntegrationsGoogleCalendarCallbackRoute
   '/api/public/integrations/instagram/callback': typeof ApiPublicIntegrationsInstagramCallbackRoute
   '/api/public/integrations/razorpay/callback': typeof ApiPublicIntegrationsRazorpayCallbackRoute
+  '/api/public/integrations/sarvam/callback': typeof ApiPublicIntegrationsSarvamCallbackRoute
   '/api/public/sarvam/agent/context': typeof ApiPublicSarvamAgentContextRoute
   '/api/public/webhooks/exotel/media-token': typeof ApiPublicWebhooksExotelMediaTokenRoute
   '/api/public/webhooks/razorpay-payments/$connectionId': typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
@@ -787,6 +795,7 @@ export interface FileRoutesByTo {
   '/api/public/integrations/google-calendar/callback': typeof ApiPublicIntegrationsGoogleCalendarCallbackRoute
   '/api/public/integrations/instagram/callback': typeof ApiPublicIntegrationsInstagramCallbackRoute
   '/api/public/integrations/razorpay/callback': typeof ApiPublicIntegrationsRazorpayCallbackRoute
+  '/api/public/integrations/sarvam/callback': typeof ApiPublicIntegrationsSarvamCallbackRoute
   '/api/public/sarvam/agent/context': typeof ApiPublicSarvamAgentContextRoute
   '/api/public/webhooks/exotel/media-token': typeof ApiPublicWebhooksExotelMediaTokenRoute
   '/api/public/webhooks/razorpay-payments/$connectionId': typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
@@ -884,6 +893,7 @@ export interface FileRoutesById {
   '/api/public/integrations/google-calendar/callback': typeof ApiPublicIntegrationsGoogleCalendarCallbackRoute
   '/api/public/integrations/instagram/callback': typeof ApiPublicIntegrationsInstagramCallbackRoute
   '/api/public/integrations/razorpay/callback': typeof ApiPublicIntegrationsRazorpayCallbackRoute
+  '/api/public/integrations/sarvam/callback': typeof ApiPublicIntegrationsSarvamCallbackRoute
   '/api/public/sarvam/agent/context': typeof ApiPublicSarvamAgentContextRoute
   '/api/public/webhooks/exotel/media-token': typeof ApiPublicWebhooksExotelMediaTokenRoute
   '/api/public/webhooks/razorpay-payments/$connectionId': typeof ApiPublicWebhooksRazorpayPaymentsConnectionIdRoute
@@ -982,6 +992,7 @@ export interface FileRouteTypes {
     | '/api/public/integrations/google-calendar/callback'
     | '/api/public/integrations/instagram/callback'
     | '/api/public/integrations/razorpay/callback'
+    | '/api/public/integrations/sarvam/callback'
     | '/api/public/sarvam/agent/context'
     | '/api/public/webhooks/exotel/media-token'
     | '/api/public/webhooks/razorpay-payments/$connectionId'
@@ -1073,6 +1084,7 @@ export interface FileRouteTypes {
     | '/api/public/integrations/google-calendar/callback'
     | '/api/public/integrations/instagram/callback'
     | '/api/public/integrations/razorpay/callback'
+    | '/api/public/integrations/sarvam/callback'
     | '/api/public/sarvam/agent/context'
     | '/api/public/webhooks/exotel/media-token'
     | '/api/public/webhooks/razorpay-payments/$connectionId'
@@ -1169,6 +1181,7 @@ export interface FileRouteTypes {
     | '/api/public/integrations/google-calendar/callback'
     | '/api/public/integrations/instagram/callback'
     | '/api/public/integrations/razorpay/callback'
+    | '/api/public/integrations/sarvam/callback'
     | '/api/public/sarvam/agent/context'
     | '/api/public/webhooks/exotel/media-token'
     | '/api/public/webhooks/razorpay-payments/$connectionId'
@@ -1223,6 +1236,7 @@ export interface RootRouteChildren {
   ApiPublicIntegrationsGoogleCalendarCallbackRoute: typeof ApiPublicIntegrationsGoogleCalendarCallbackRoute
   ApiPublicIntegrationsInstagramCallbackRoute: typeof ApiPublicIntegrationsInstagramCallbackRoute
   ApiPublicIntegrationsRazorpayCallbackRoute: typeof ApiPublicIntegrationsRazorpayCallbackRoute
+  ApiPublicIntegrationsSarvamCallbackRoute: typeof ApiPublicIntegrationsSarvamCallbackRoute
   ApiPublicSarvamAgentContextRoute: typeof ApiPublicSarvamAgentContextRoute
   ApiPublicWebhooksExotelMediaTokenRoute: typeof ApiPublicWebhooksExotelMediaTokenRoute
   ApiPublicSarvamAgentToolsToolRoute: typeof ApiPublicSarvamAgentToolsToolRoute
@@ -1860,6 +1874,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicIntegrationsRazorpayCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/integrations/sarvam/callback': {
+      id: '/api/public/integrations/sarvam/callback'
+      path: '/api/public/integrations/sarvam/callback'
+      fullPath: '/api/public/integrations/sarvam/callback'
+      preLoaderRoute: typeof ApiPublicIntegrationsSarvamCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/sarvam/agent/context': {
       id: '/api/public/sarvam/agent/context'
       path: '/api/public/sarvam/agent/context'
@@ -2098,6 +2119,8 @@ const rootRouteChildren: RootRouteChildren = {
     ApiPublicIntegrationsInstagramCallbackRoute,
   ApiPublicIntegrationsRazorpayCallbackRoute:
     ApiPublicIntegrationsRazorpayCallbackRoute,
+  ApiPublicIntegrationsSarvamCallbackRoute:
+    ApiPublicIntegrationsSarvamCallbackRoute,
   ApiPublicSarvamAgentContextRoute: ApiPublicSarvamAgentContextRoute,
   ApiPublicWebhooksExotelMediaTokenRoute:
     ApiPublicWebhooksExotelMediaTokenRoute,

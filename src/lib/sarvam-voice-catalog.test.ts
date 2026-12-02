@@ -138,6 +138,54 @@ describe("sarvamAgentConfigPatch", () => {
     const p = sarvamAgentConfigPatch(s);
     assert.deepEqual(p.language_config.supported_languages, ["Telugu"]);
     assert.equal(p.language_config.enable_language_identification, false);
+    assert.equal(p.llm_config.agent_config.enable_lid, false);
+    assert.deepEqual(p.tool_runner_parameters.parameters.change_output_language.allowed_languages, [
+      "Telugu",
+    ]);
+  });
+
+  test("the language-switch tool and LID flag follow the languages; Assamese is no switch target", () => {
+    const s = validateVoiceLanguageSettings({
+      defaultLanguage: "English",
+      allowedLanguages: ["Assamese"],
+      autoLanguageSwitch: true,
+      voiceInternalId: SIMRAN_HINGLISH_V4,
+    });
+    const p = sarvamAgentConfigPatch(s);
+    assert.equal(p.llm_config.agent_config.enable_lid, true);
+    assert.deepEqual(p.llm_config.agent_config.supported_languages, [
+      "English",
+      "Hindi",
+      "Assamese",
+    ]);
+    assert.deepEqual(p.tool_runner_parameters.parameters.change_output_language.allowed_languages, [
+      "English",
+      "Hindi",
+    ]);
+  });
+
+  test("English + Hindi with switching on equals what master v2 holds (read back 2026-12-03)", () => {
+    const p = sarvamAgentConfigPatch(
+      validateVoiceLanguageSettings({
+        defaultLanguage: "English",
+        allowedLanguages: ["English", "Hindi"],
+        autoLanguageSwitch: true,
+        voiceInternalId: SIMRAN_HINGLISH_V4,
+      }),
+    );
+    assert.deepEqual(p, {
+      language_config: {
+        initial_language_name: "English",
+        supported_languages: ["English", "Hindi"],
+        lid_supported_languages: ["English", "Hindi"],
+        enable_language_identification: true,
+      },
+      llm_config: { agent_config: { supported_languages: ["English", "Hindi"], enable_lid: true } },
+      tool_runner_parameters: {
+        parameters: { change_output_language: { allowed_languages: ["English", "Hindi"] } },
+      },
+      text_to_speech_config: { config_version: "2.0", internal_id: SIMRAN_HINGLISH_V4 },
+    });
   });
 });
 
@@ -159,5 +207,15 @@ describe("defaults (Phase 4A)", () => {
       voiceInternalId: te.voiceInternalId!,
     });
     assert.ok(v.voice.nativeLanguages.includes("Telugu"));
+  });
+
+  test("English suggests the master agent's support voice, not the first voice alphabetically", async () => {
+    const { suggestVoiceLanguageDefaults, MASTER_AGENT_VOICE_ID, findSarvamVoice } =
+      await import("./sarvam-voice-catalog.ts");
+    assert.equal(suggestVoiceLanguageDefaults("en-IN").voiceInternalId, MASTER_AGENT_VOICE_ID);
+    assert.equal(suggestVoiceLanguageDefaults(null).voiceInternalId, MASTER_AGENT_VOICE_ID);
+    const hi = findSarvamVoice(suggestVoiceLanguageDefaults("hi-IN").voiceInternalId!)!;
+    assert.ok(hi.nativeLanguages.includes("Hindi"));
+    assert.doesNotMatch(hi.name, /kids|storyteller/i);
   });
 });
