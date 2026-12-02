@@ -35,6 +35,23 @@ reset until the final `<RELEASE>`; the proof tables and production state need co
 - [ ] Rehearsed on a throwaway Worker without real secrets: version overrides at 0% on the hostname
       used, switching between versions, cron during a split, and a secret change while the latest upload
       is not deployed.
+
+  Rehearsed 2026-12-02 12:52–13:20 UTC (partly: see the last point) on a throwaway Worker with no
+  secrets, no database and no outside calls; three versions of the same code (a release and two
+  fallbacks), on its workers.dev hostname:
+  - A version at **0% received no cron ticks**: 8/8 ticks during the 100/0 splits ran the 100% version;
+    the 50/50 control shared them (2 of 4 each), so cron follows the deployment percentages.
+  - **Durable Objects stayed on the 100% version during 100/0 splits**, also when the request reached
+    the 0% version by override (40/40); at 50/50 they ran on both.
+  - **Version overrides work only while the version is in the deployment**: once a fallback was
+    removed, its override was ignored and the 100% version answered (20/20). Switching the 0% slot
+    from one fallback to the other worked.
+  - The throwaway Worker was **deleted** afterwards (its URL answers 404).
+  - `klyro` stayed on `de760cc4` at 100% throughout; its version and deployment lists were identical
+    before and after.
+  - Not covered: the `clickai.in` hostname (step 9b checks it on the day) and a secret change while
+    the latest upload is not deployed. A new cron trigger took about 10 minutes to fire the first
+    time (not relevant to `klyro`, whose trigger exists).
 - [ ] Checked at 0% after the deploy (step 9b).
 - [ ] (Partly checked, 2026-11-30.) Confirmed in Sarvam: no live agent calls
       `/api/public/sarvam/client-context` or an unapproved tool (S1 refuses them); which hostname calls

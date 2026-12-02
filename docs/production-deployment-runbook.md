@@ -463,6 +463,13 @@ curl.exe -s -D - -o NUL -H 'Cloudflare-Workers-Version-Overrides: klyro=\"<S1>\"
 Cloudflare does not document which version a cron tick reaches during a split; both fallbacks skip it.
 Check that the same hostname is the one Sarvam's tools and webhooks call.
 
+Rehearsed 2026-12-02 on a throwaway Worker (since deleted; `klyro` stayed on `de760cc4` at 100%):
+a 0% fallback received no cron ticks (cron follows the percentages), Durable Objects stayed on the
+100% version during 100/0 splits (also for override requests), and an override works only while its
+version is in the deployment: after the final deploy above, an override for `<S1>` or `<S0>` is
+ignored and the release answers. Keeping each split between cron ticks is optional extra caution.
+Not rehearsed: the `clickai.in` hostname itself (this step checks it).
+
 ## 10. Dashboard, wizard, then the guard
 
 On an approved test account (not a protected or real customer; a new sign-up is a production write
