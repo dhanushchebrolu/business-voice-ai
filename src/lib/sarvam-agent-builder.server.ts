@@ -9,7 +9,9 @@ import {
   submitAgentResult,
   type BridgeAuth,
   type WorkOrderDeps,
+  WORK_ORDER_STATES_BY_ROLE,
 } from "./operator-bridge.server.ts";
+import { isProtectedCustomer } from "./protected-customers.ts";
 import { CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
 import { SarvamMcpError, type SarvamMcp } from "./sarvam-mcp.server.ts";
 import { sanitizeDiagnostic } from "./voice-provisioning-job.ts";
@@ -125,6 +127,8 @@ export async function buildCustomerAgent(
     deps: WorkOrderDeps;
     /** Tests only: the bridge identity to report with. Default: a fresh internal token. */
     bridgeAuth?: () => Promise<BridgeAuthOk>;
+    /** The scheduled pass's clock, so its retry spacing reads the same clock. Default: database time. */
+    now?: Date;
   },
 ): Promise<BuildResult> {
   const { runId, actor, mcp, deps } = input;
@@ -151,6 +155,7 @@ export async function buildCustomerAgent(
         step: "creating_agent",
         event: "agent_builder_run",
         detail: { via: "agent_builder", actor, outcome, agentId, version, steps } as never,
+        ...(input.now ? { created_at: input.now.toISOString() } : {}),
       });
       if (error) console.error("agent_builder:event_write_failed", error.message);
     }
@@ -501,4 +506,79 @@ export async function buildCustomerAgent(
       console.error("agent_builder:failed", (e as Error).message);
     return finish("failed", "Build again. Everything done so far is kept and reused.");
   }
+}
+
+/** How long the scheduled pass leaves a job alone after a build, by that build's outcome. */
+export const AUTO_BUILD_RETRY_MS: Record<BuildResult["outcome"], number> = {
+  // Polls until a person has selected the credentials in the Sarvam console, then finishes.
+  waiting_for_console_credentials: 5 * 60_000,
+  failed: 15 * 60_000,
+  needs_sarvam_sign_in: 15 * 60_000,
+  registered: 0,
+};
+
+/**
+ * The scheduled pass (inside the per-minute provisioning sweep): every authorized job waiting
+ * on its inbound agent (credential, agent, or tool credentials) is built with
+ * buildCustomerAgent, no admin click needed. The Admin "Build agent" button stays for recovery.
+ * Bounded: `maxBuilds` per tick, and each job is left alone for AUTO_BUILD_RETRY_MS after a
+ * build. Without a Sarvam connection nothing is attempted.
+ */
+export async function autoBuildAgents(
+  admin: Admin,
+  options: {
+    now?: Date;
+    maxBuilds?: number;
+    connect?: () => Promise<{ mcp: SarvamMcp; actor: string } | null>;
+    deps?: () => Promise<WorkOrderDeps>;
+    build?: typeof buildCustomerAgent;
+  } = {},
+): Promise<{ candidates: number; built: { runId: string; outcome: string }[]; skipped?: string }> {
+  const now = options.now ?? new Date();
+  const { data: rows, error } = await admin
+    .from("provisioning_runs")
+    .select("id, organization_id, diagnostics")
+    .eq("status", "waiting")
+    .in("current_step", WORK_ORDER_STATES_BY_ROLE.inbound)
+    .order("updated_at", { ascending: true })
+    .limit(50);
+  if (error) throw error;
+  const candidates = (rows ?? []).filter(
+    (r) =>
+      (r.diagnostics as { authorized?: unknown } | null)?.authorized === true &&
+      !isProtectedCustomer(r.organization_id),
+  );
+  const due: string[] = [];
+  for (const r of candidates) {
+    const { data: last, error: lastError } = await admin
+      .from("provisioning_run_events")
+      .select("created_at, detail")
+      .eq("run_id", r.id)
+      .eq("event", "agent_builder_run")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (lastError) throw lastError;
+    const outcome = (last?.detail as { outcome?: BuildResult["outcome"] } | null)?.outcome;
+    const wait = outcome ? (AUTO_BUILD_RETRY_MS[outcome] ?? 0) : 0;
+    if (!last || now.getTime() - new Date(last.created_at).getTime() >= wait) due.push(r.id);
+  }
+  if (!due.length) return { candidates: candidates.length, built: [] };
+  const connect =
+    options.connect ??
+    (async () => (await import("./sarvam-mcp.server.ts")).connectedSarvam(admin));
+  const sarvam = await connect();
+  if (!sarvam) return { candidates: candidates.length, built: [], skipped: "sarvam_not_connected" };
+  const deps = await (
+    options.deps ??
+    (async () => (await import("./operator-bridge.server.ts")).defaultWorkOrderDeps())
+  )();
+  const build = options.build ?? buildCustomerAgent;
+  const built: { runId: string; outcome: string }[] = [];
+  for (const runId of due.slice(0, options.maxBuilds ?? 1)) {
+    const r = await build(admin, { runId, actor: sarvam.actor, mcp: sarvam.mcp, deps, now });
+    built.push({ runId, outcome: r.outcome });
+    if (r.outcome === "needs_sarvam_sign_in") break;
+  }
+  return { candidates: candidates.length, built };
 }

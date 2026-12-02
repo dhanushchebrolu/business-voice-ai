@@ -788,18 +788,23 @@ describe("scheduled sweep and retry bound", () => {
     assert.deepEqual((await sweep(db)).started, [`${ORG}:customer_activate`]);
   });
 
-  test("a waiting job started by another trigger is never resumed automatically", async () => {
-    const db = noAgentWorld();
-    await run0(db, deps(db).d);
-    runRow(db)["trigger"] = "setup_fee";
-    runRow(db)["updated_at"] = new Date(NOW.getTime() - 3600_000).toISOString();
-    Object.assign(db.tables["agent_configs"]![0]!, {
-      sarvam_app_id: "Hand-made-1",
-      sarvam_app_version: 1,
-      updated_at: NOW.toISOString(),
+  for (const [trigger, resumed] of [
+    ["admin_retry", 0],
+    ["phone_service_fee", 0],
+    ["setup_fee", 1], // started and authorized by the customer's verified setup-fee payment
+  ] as const)
+    test(`a waiting job started by ${trigger} is ${resumed ? "" : "never "}resumed automatically`, async () => {
+      const db = noAgentWorld();
+      await run0(db, deps(db).d);
+      runRow(db)["trigger"] = trigger;
+      runRow(db)["updated_at"] = new Date(NOW.getTime() - 3600_000).toISOString();
+      Object.assign(db.tables["agent_configs"]![0]!, {
+        sarvam_app_id: "Hand-made-1",
+        sarvam_app_version: 1,
+        updated_at: NOW.toISOString(),
+      });
+      assert.equal((await sweep(db)).started.length, resumed);
     });
-    assert.equal((await sweep(db)).started.length, 0);
-  });
 
   test("clicks that only found the job waiting do not use up the retry bound", async () => {
     const db = noAgentWorld();

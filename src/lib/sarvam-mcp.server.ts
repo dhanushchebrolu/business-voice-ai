@@ -517,3 +517,33 @@ export function sarvamCallbackLocation(params: URLSearchParams): string {
   if (!code || !state) return "/admin/provisioning#sarvam=denied";
   return `/admin/provisioning#sarvam_code=${encodeURIComponent(code)}&sarvam_state=${encodeURIComponent(state)}`;
 }
+
+/**
+ * For unattended work (the scheduled agent builder): a client on the stored connection, acting
+ * for the platform admin who connected Sarvam (their rights are re-checked on every bridge
+ * step). Null when Sarvam is not connected or the store is not installed.
+ */
+export async function connectedSarvam(
+  admin: Admin,
+  opts: { fetchImpl?: typeof fetch; now?: Date } = {},
+): Promise<{ mcp: SarvamMcp; actor: string } | null> {
+  const { data, error } = await conn(admin)
+    .select("connected_by")
+    .eq("id", "default")
+    .maybeSingle();
+  if (notInstalled(error) || !data?.connected_by) return null;
+  if (error) throw error;
+  try {
+    const accessToken = await sarvamAccessToken(admin, opts);
+    return {
+      mcp: sarvamMcpClient({
+        accessToken,
+        ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+      }),
+      actor: data.connected_by as string,
+    };
+  } catch (e) {
+    if (e instanceof SarvamMcpError && e.status === 401) return null;
+    throw e;
+  }
+}

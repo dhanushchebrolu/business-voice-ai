@@ -165,8 +165,44 @@ One button per customer on Admin > Provisioning ("Build agents automatically"):
 
 Manual steps that remain: owner approves and applies the store migration and sets
 `SARVAM_MCP_TOKEN_KEY` (once); an admin connects Sarvam (once, or daily if Sarvam issues no
-refresh token); per customer, select the credential on the tools in the Sarvam console, then
-press the button again; buying a number; approving deploy/activation and the first call.
+refresh token); per customer, select the credential on the tools in the Sarvam console (the scheduled pass
+finishes on its own within 5 minutes after that); buying a number; approving deploy/activation and the first call.
 Not built: the outbound agent (builder is inbound only); re-building an already registered
 agent after its settings change (drift after registration still goes through the existing
 admin flow).
+
+## 11. Payment starts provisioning (no admin click in the normal flow)
+
+The Admin "Build agent" button is now recovery / manual retry only. Normal flow:
+
+1. Razorpay `payment.captured` / `order.paid` reaches `/api/public/webhooks/razorpay`: the
+   signature is verified and the event is recorded once in the event ledger (unchanged).
+   `record_razorpay_capture` matches the payment to ClickAI's own order (amount, currency,
+   organization) and returns the purpose; a mismatch or an unknown order stops here.
+2. For a matched `setup_fee` capture, `startProvisioningFromPayment`
+   (`src/lib/payment-provisioning.server.ts`) creates the customer's job (`trigger setup_fee`,
+   `source_payment_id`, authorized, due now) or authorizes and re-queues the open one. It only
+   writes one row; the pipeline never runs inside the webhook, so a provisioning failure never
+   makes Razorpay redeliver. Protected customers are skipped.
+3. The per-minute `sweep.provisioning_retry` job runs the job (gates unchanged) and then
+   `autoBuildAgents`: each authorized job waiting at an inbound agent step is built with the
+   existing `buildCustomerAgent`, acting as the admin who connected Sarvam (their
+   `agents.write` right is re-checked by the bridge). One build per tick; after a build the job
+   is left alone 5 min (waiting for console credentials) or 15 min (failure / sign-in needed).
+4. When the builder registers the agent, the existing pipeline deploys, verifies and activates.
+5. On activation the customer gets one in-app notification (`notifications`, kind
+   `voice_agent_live`) and sees it on the Numbers page's activation progress.
+6. Duplicates and partial failures: the event ledger and the `source_payment_id` check absorb
+   redeliveries; one active job per customer (unique index) and status-conditional updates
+   absorb races; the builder reuses everything already made in Sarvam (no duplicate agent or
+   tools); a failed build leaves the job waiting and is retried after 15 min.
+
+Tested in `src/lib/payment-to-activation.test.ts` with the real webhook processor, job runner,
+pipeline, bridge rules and builder, against an in-memory database and an in-memory Sarvam.
+**Not tested against real Sarvam or production.** Nothing deployed, no migration applied.
+
+Still manual before a paid customer goes live without anyone pressing a button: the customer's
+onboarding; voice/language saved; a number bought, assigned and confirmed, with its telephony
+connection; selecting the credential on the six tools in the Sarvam console; once: applying the
+store migration, setting `SARVAM_MCP_TOKEN_KEY`, deploying, and an admin connecting Sarvam.
+The notification is in-app only (no email/SMS channel exists, no inbox UI reads the table).

@@ -276,7 +276,8 @@ describe("a new customer goes from submission to live and complete without one R
 });
 
 describe("what never resumes a job", () => {
-  for (const trigger of ["admin_retry", "setup_fee", "phone_service_fee"] as const)
+  // setup_fee jobs are started and authorized by the verified payment, so they do continue.
+  for (const trigger of ["admin_retry", "phone_service_fee"] as const)
     test(`a job started by ${trigger} stays where it is whatever changes`, async () => {
       const { db, held } = untouched();
       const h = harness(db);

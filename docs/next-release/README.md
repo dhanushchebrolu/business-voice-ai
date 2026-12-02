@@ -21,3 +21,5 @@ To ship it (each step needs the owner's approval):
    (`scripts/ops/release-checks.test.mjs`, `release-preflight.test.mjs`) to this release.
 3. Set the Worker secret `SARVAM_MCP_TOKEN_KEY` (`openssl rand -base64 32`).
 4. Apply the migration through its gate, deploy, then "Connect Sarvam" on Provisioning.
+   From then on a verified setup-fee payment starts the job and the per-minute sweep builds
+   the agent by itself (audit doc section 11); without the connection the sweep skips building.

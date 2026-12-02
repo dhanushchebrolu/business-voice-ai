@@ -67,7 +67,7 @@ function setup() {
       }),
     },
   });
-  /** Provisioning jobs and their events: a payment must never write either. */
+  /** Provisioning jobs and their events: only a setup-fee payment queues a job. */
   const jobs = () => [
     ...(db.tables["provisioning_runs"] ?? []),
     ...(db.tables["provisioning_run_events"] ?? []),
@@ -107,21 +107,26 @@ describe("event ledger", () => {
 });
 
 describe("processRazorpayPlatformEvent", () => {
-  for (const [name, order, amount] of [
-    ["setup fee", "order_setup", 999900],
-    ["phone service fee", "order_phone", 150000],
-    ["monthly plan", "order_monthly", 499900],
+  for (const [name, order, amount, startsJob] of [
+    ["setup fee", "order_setup", 999900, true],
+    ["phone service fee", "order_phone", 150000, false],
+    ["monthly plan", "order_monthly", 499900, false],
   ] as const)
-    test(`${name}: the payment is recorded and no provisioning starts`, async () => {
+    test(`${name}: the payment is recorded and ${startsJob ? "one provisioning job is queued" : "no provisioning starts"}`, async () => {
       const { db, jobs } = setup();
-      for (const kind of ["payment.captured", "order.paid"]) {
+      for (const kind of ["payment.captured", "order.paid", "payment.captured"]) {
         const out = await processRazorpayPlatformEvent(
           db.client,
           captured(order, "pay_1", amount, kind),
         );
         assert.deepEqual(out, { note: null });
       }
-      assert.deepEqual(jobs(), []);
+      const runs = db.tables["provisioning_runs"] ?? [];
+      if (!startsJob) return assert.deepEqual(jobs(), []);
+      assert.equal(runs.length, 1, "duplicates share one job");
+      assert.equal(runs[0]!["trigger"], "setup_fee");
+      assert.equal(runs[0]!["status"], "pending");
+      assert.equal((runs[0]!["diagnostics"] as { authorized?: boolean }).authorized, true);
     });
 
   test("an amount mismatch activates nothing and leaves a note", async () => {

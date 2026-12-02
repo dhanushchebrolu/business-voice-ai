@@ -314,6 +314,45 @@ export async function changeMarks(
 
 class Superseded extends Error {}
 
+export const VOICE_AGENT_LIVE_KIND = "voice_agent_live";
+
+/**
+ * The customer's in-app notification that their AI receptionist answers calls now. Once per
+ * customer: a later job (a re-provision, a retry that finds it live) does not repeat it.
+ */
+export async function notifyVoiceAgentLive(
+  admin: Admin,
+  organizationId: string,
+  phoneNumberId: string | null,
+): Promise<boolean> {
+  const { data: already, error } = await admin
+    .from("notifications")
+    .select("id")
+    .eq("organization_id", organizationId)
+    .eq("kind", VOICE_AGENT_LIVE_KIND)
+    .limit(1);
+  if (error) throw error;
+  if (already?.length) return false;
+  const { data: number } = phoneNumberId
+    ? await admin
+        .from("phone_numbers")
+        .select("e164")
+        .eq("id", phoneNumberId)
+        .eq("organization_id", organizationId)
+        .maybeSingle()
+    : { data: null };
+  const { error: insertError } = await admin.from("notifications").insert({
+    organization_id: organizationId,
+    kind: VOICE_AGENT_LIVE_KIND,
+    title: "Your AI receptionist is live",
+    body: number?.e164
+      ? `Calls to ${number.e164} are now answered by your AI receptionist.`
+      : "Your AI receptionist now answers your business calls.",
+  });
+  if (insertError) throw insertError;
+  return true;
+}
+
 export async function runProvisioning(
   admin: Admin,
   input: RunProvisioningInput,
@@ -553,6 +592,11 @@ export async function runProvisioning(
         },
   );
   const status: ProvisioningRunStatus = outcome.kind === "retry" ? "pending" : outcome.kind;
+  // The inbound number is live (with or without the outbound follow-up): tell the customer once.
+  if (outcome.kind === "succeeded" || result.state.startsWith("waiting_for_outbound"))
+    await notifyVoiceAgentLive(admin, input.organizationId, result.phoneNumberId).catch((e) =>
+      console.error("provisioning_runs:notify_failed", runId, (e as Error).message),
+    );
 
   // Fields the pipeline produced that do not depend on the job outcome.
   const { error: saveError } = await admin
@@ -645,8 +689,9 @@ export async function sweepProvisioningRetries(
         .from("provisioning_runs")
         .select("id, organization_id, trigger, current_step, diagnostics")
         .eq("status", "waiting")
-        // Only a customer's own activation click authorizes going live automatically.
-        .eq("trigger", "customer_activate")
+        // The customer's own activation click, or their verified setup-fee payment
+        // (payment-provisioning.server.ts), authorizes going live automatically.
+        .in("trigger", ["customer_activate", "setup_fee"])
         .order("id")
         .range(from, to),
     ),

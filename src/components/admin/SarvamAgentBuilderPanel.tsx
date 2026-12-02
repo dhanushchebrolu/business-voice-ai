@@ -65,7 +65,9 @@ export function SarvamAgentBuilderPanel() {
   const run = async (runId: string) => {
     setBusy(runId);
     try {
-      const r = await build({ data: { runId, reason: "Build agent from the Provisioning page" } });
+      const r = await build({
+        data: { runId, reason: "Manual retry of the agent build from the Provisioning page" },
+      });
       setResults((x) => ({ ...x, [runId]: r }));
       void queryClient.invalidateQueries({ queryKey: ["operator-bridge"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-provisioning-queue"] });
@@ -81,8 +83,8 @@ export function SarvamAgentBuilderPanel() {
 
   return (
     <SectionCard
-      title="Build agents automatically"
-      description="ClickAI clones the master, applies voice and languages, creates the six tools, reads everything back, commits, verifies and registers the agent, then deploys and activates by itself. Sarvam only lets a person select the credential on each tool in its console; that step is shown below when it is due."
+      title="Sarvam agent builder (runs by itself after payment)"
+      description="After a verified setup-fee payment the job starts by itself, and every minute the scheduler builds waiting agents (clone, voice and languages, six tools, read-back, commit, verify, register), then deploys and activates. Keep Sarvam connected here so it can. The buttons below are for recovery or a manual retry only. Sarvam only lets a person select the credential on each tool in its console; that step is shown below when it is due."
     >
       {conn.isLoading || work.isLoading ? (
         <LoadingState label="Loading agent builder" />

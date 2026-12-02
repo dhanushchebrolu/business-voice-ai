@@ -92,8 +92,8 @@ const capture = (c: ReturnType<typeof paidCustomer>, purpose: string) => {
   return processRazorpayPlatformEvent(c.db.client, event);
 };
 
-describe("payment never starts provisioning", () => {
-  for (const purpose of ["setup_fee", "phone_service_fee", "monthly_plan"])
+describe("only a setup-fee payment starts provisioning", () => {
+  for (const purpose of ["phone_service_fee", "monthly_plan"])
     for (const [state, change] of [
       ["before business details", incomplete],
       ["with complete details not yet submitted", complete],
@@ -108,6 +108,32 @@ describe("payment never starts provisioning", () => {
         assert.equal(lifecycle(c.db), "setup_paid");
         assert.equal(num(c.db, "num_new")["status"], "provisioning");
       });
+
+  test("setup_fee before business details: one authorized job, held at onboarding, no Sarvam call", async () => {
+    const c = paidCustomer();
+    c.save(incomplete);
+    await capture(c, "setup_fee");
+    // The webhook queues the job due at wall-clock now; sweep after that.
+    await c.sweep(new Date(Date.now() + 60_000));
+    assert.equal(runs(c.db).length, 1);
+    assert.equal(runs(c.db)[0]!["trigger"], "setup_fee");
+    assert.equal(runs(c.db)[0]!["status"], "waiting");
+    assert.equal(runs(c.db)[0]!["current_step"], "waiting_for_onboarding");
+    assert.equal(providerCalls(c), 0);
+    assert.equal(num(c.db, "num_new")["status"], "provisioning");
+  });
+
+  test("setup_fee with complete details: the job runs without an admin or customer click", async () => {
+    const c = paidCustomer();
+    c.save(complete);
+    await capture(c, "setup_fee");
+    // The webhook queues the job due at wall-clock now; sweep after that.
+    await c.sweep(new Date(Date.now() + 60_000));
+    assert.equal(runs(c.db).length, 1);
+    assert.ok(Number(runs(c.db)[0]!["attempts"]) > 0, "the sweep ran it");
+    assert.notEqual(runs(c.db)[0]!["status"], "pending");
+    assert.notEqual(runs(c.db)[0]!["current_step"], "waiting_for_onboarding");
+  });
 
   test("a live customer's payment does not run their provisioning again", async () => {
     const c = paidCustomer();
