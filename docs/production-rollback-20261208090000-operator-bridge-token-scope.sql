@@ -1,4 +1,4 @@
--- Rollback of 20261204090000_operator_bridge_token_scope.sql.
+-- Rollback of 20261208090000_operator_bridge_token_scope.sql.
 -- NOT run automatically. Permitted only while the build that was live before the release still
 -- serves all traffic (an abandoned release). PROHIBITED once the release Worker is deployed
 -- (docs/production-deployment-runbook.md, step 15). Every live

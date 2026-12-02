@@ -25,7 +25,7 @@ While the hex-named binding exists (Appendix A2), never run `wrangler secret lis
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | B1  | **Held** since 2026-11-27: automatic builds are disabled for `klyro`, so a push to `main` or a Lovable publish no longer deploys. `main` is still older than the live code.                                               | Keep disabled; never start or retry a build by hand (step 2).                                                           |
 | B2  | The Supabase Management API lists **no backup** and point-in-time recovery **off** (2026-11-27).                                                                                                                          | A restorable backup before the first migration (step 5).                                                                |
-| B3  | Production was read on 2026-11-27: history ends at `20261203090000` with the expected versions, no mapping difference or cross-customer link, and the three migrations' starting conditions hold.                         | Rerun step 4 on the day. That read did not cover `20261205100000`.                                                      |
+| B3  | Production was read on 2026-11-27: history ended at `20261203090000` with the expected versions (since 2026-12-01 it ends at `20261207090000`, Razorpay; the four release migrations were renumbered to follow it), no mapping difference or cross-customer link, and the three migrations' starting conditions hold.                         | Rerun step 4 on the day. That read did not cover `20261209100000`.                                                      |
 | B4  | Nothing has run against real Sarvam or Vobiz (H5).                                                                                                                                                                        | Supervised tests (steps 11 to 13) before any customer is onboarded; each needs approval, a spare number and real calls. |
 | B5  | Payment eligibility for **submitting** a setup is undecided: with enforcement off (today) submission does not require payment; with it on, a paid `setup_paid` customer cannot submit without an entitlement or override. | Owner decision. Does not block deploying; do not change enforcement during the release.                                 |
 | B6  | Campaign dispatch was switched **off** on 2026-11-27 12:31 UTC (Appendix A1). The pilot call list is still off, and Smile Dental's number is enabled for outbound.                                                        | Keep dispatch off until the release is verified; switching it on is a separate approval.                                |
@@ -248,8 +248,8 @@ Save the output outside the repository (it holds customer IDs). Continue only if
 | Field                                                                          | Required                                                                                 |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | `identity.expected_system_identifier`                                          | `true`                                                                                   |
-| `identity.latest_migration`                                                    | `20261203090000`                                                                         |
-| `identity.recent_versions`                                                     | every file from `20261123090000` to `20261203090000`, nothing else                       |
+| `identity.latest_migration`                                                    | `20261207090000`                                                                         |
+| `identity.recent_versions`                                                     | every file from `20261123090000` to `20261207090000`, nothing else                       |
 | `switches`                                                                     | record; `billing.payment_required` unchanged from what the owner expects (off per notes) |
 | `bridge_tokens.live`                                                           | `0` (otherwise they will be revoked; agree first)                                        |
 | `multiple_receptionists`, `shared_agent_ids`, `deployments_on_several_numbers` | empty                                                                                    |
@@ -377,23 +377,23 @@ it before its migrations. Use the database emergency stop in that window.
 
 ## 7. Migrations before the deploy
 
-Quiet period. Order: `20261204090000`, `20261205090000`, `20261205100000`. Follow the per-migration
+Quiet period. Order: `20261208090000`, `20261209090000`, `20261209100000`. Follow the per-migration
 preconditions and ticks in the checklist. Run each command from the release worktree. Each also creates
 the temporary login role described in step 4: include that in the approval. After each execute script,
 undo its approval line (`git checkout -- docs/gate-outbound-execute-<version>.sql`).
 
 ```powershell
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261204090000.sql
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261204090000.sql
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261205090000.sql
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261205090000.sql
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261205100000.sql
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261205100000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261208090000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261208090000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261209090000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261209090000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261209100000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261209100000.sql
 ```
 
-Do **not** run `20261206090000` yet. From here until step 8 no bridge token can be created. The live
+Do **not** run `20261210090000` yet. From here until step 8 no bridge token can be created. The live
 build keeps working (it is refused only calls and number changes for closed or ineligible customers),
-so a pause here is safe. The new Worker **dials nothing** without `20261205100000`: do not go to step 8
+so a pause here is safe. The new Worker **dials nothing** without `20261209100000`: do not go to step 8
 unless all three verify scripts passed. If the release is abandoned here, see step 15.
 
 ## 8. Deploy the Worker
@@ -414,7 +414,7 @@ npx wrangler versions deploy <NEW>@100% --name klyro --yes
   unchanged from step 4.
 - Place no test call to a live customer; watch their next real calls (no new `not_admitted`,
   `credential_mismatch` or 5xx on the agent API).
-- `outbound_guard` reads `true` and `10`; `identity.latest_migration` is `20261205100000`.
+- `outbound_guard` reads `true` and `10`; `identity.latest_migration` is `20261209100000`.
 - For each customer in `closed_customer_numbers`: the admin uses **Pause lines again** (approval; it
   changes Sarvam). Whatever is not confirmed stays marked "line unconfirmed": settle it in Sarvam and
   run it again. Until then that line may answer.
@@ -458,8 +458,8 @@ still holds (browser tabs opened before the deploy still run the old wizard; a r
 them):
 
 ```powershell
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261206090000.sql
-npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261206090000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-execute-20261210090000.sql
+npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f docs/gate-outbound-verify-20261210090000.sql
 ```
 
 Verify: save the test account's wizard or Business page once more without error; the read-only checks
@@ -637,8 +637,8 @@ If the release's protections are only refusing too much, do not switch: they fai
 - **`wrangler secret put` or any variable change while a fallback is deployed:** it builds on the latest
   upload, which is the release, and would put it back.
 - Setting `CAMPAIGN_DISPATCH_ENABLED` to `true` as part of any recovery.
-- Rolling back `20261205100000`, `20261205090000` or `20261204090000`, or anything at or before
-  `20261203090000`.
+- Rolling back `20261209100000`, `20261209090000` or `20261208090000`, or anything at or before
+  `20261207090000` (Razorpay, applied 2026-12-01).
 - Rollback or deploy commands from any other document.
 
 ### Triggers
@@ -680,8 +680,8 @@ npx wrangler versions deploy <S0>@100% --name klyro --yes
 
 - **Bridge tokens:** revoke them in the admin panel (both fallbacks refuse the bridge anyway).
 - **One line:** **Pause** it in ClickAI.
-- **Wizard only:** roll back the guard `20261206090000` (approval line
-  `ROLL BACK 20261206090000`, `docs/gate-outbound-rollback-20261206090000.sql`). It is the only
+- **Wizard only:** roll back the guard `20261210090000` (approval line
+  `ROLL BACK 20261210090000`, `docs/gate-outbound-rollback-20261210090000.sql`). It is the only
   database rollback permitted with the release Worker live.
 
 ### Leaving a fallback: fix forward
@@ -706,9 +706,9 @@ yet apply to it. Prefer to **leave the applied migrations in place**: the live b
 without its schema if a secret change deployed it. Only if the schema itself is the problem, newest
 first, with approval line `ROLL BACK <version>`, each refusing unless its version is the latest:
 
-1. `docs/gate-outbound-rollback-20261205100000.sql` (removes the database's closed-customer refusals)
-2. `docs/gate-outbound-rollback-20261205090000.sql`
-3. `docs/gate-outbound-rollback-20261204090000.sql` (revokes live tokens, then drops the scope; blocks
+1. `docs/gate-outbound-rollback-20261209100000.sql` (removes the database's closed-customer refusals)
+2. `docs/gate-outbound-rollback-20261209090000.sql`
+3. `docs/gate-outbound-rollback-20261208090000.sql` (revokes live tokens, then drops the scope; blocks
    **every read of `organizations`** until it commits: sign-in and dashboards stall, quiet period only)
 
 After any of these, change no secret or variable until a version that does not need the removed objects

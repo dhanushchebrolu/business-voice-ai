@@ -7,8 +7,8 @@
 -- failed first save its retry inserts a second business and would be refused here. Apply only
 -- AFTER the Worker that calls save_business_setup serves all traffic, and roll this back BEFORE
 -- ever rolling the Worker back to the older wizard.
--- Needs 20261205090000. Re-runnable. No existing row changes.
--- Rollback: docs/production-rollback-20261206090000-business-setup-guard.sql
+-- Needs 20261209090000. Re-runnable. No existing row changes.
+-- Rollback: docs/production-rollback-20261210090000-business-setup-guard.sql
 
 -- SECURITY DEFINER so the check sees every row of that customer, whatever the caller may read.
 CREATE OR REPLACE FUNCTION public.one_setup_per_customer()

@@ -136,7 +136,7 @@ export const PINNED_TESTS = [
   // The admin pause and do-not-call rules. The database suite needs PostgreSQL, so the preflight
   // does not run it; it must still be the reviewed one.
   ["src/lib/outbound-pause-optout.server.test.ts", "148cdbf606e5189fedad4035"],
-  ["supabase/migrations/closed_customer_outbound_guards.pg.test.ts", "8480ffff21570765e7591531"],
+  ["supabase/migrations/closed_customer_outbound_guards.pg.test.ts", "355b650450e2febc6f41799a"],
   // Every place a protected customer is refused, and what stays allowed.
   [`${LIB}/protected-customers.test.ts`, "836dc183db5b1b334b28f4c9"],
 ];

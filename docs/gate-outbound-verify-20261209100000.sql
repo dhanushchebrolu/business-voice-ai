@@ -1,11 +1,11 @@
--- Outbound gate: post-migration verification for 20261205100000 (closed_customer_outbound_guards).
+-- Outbound gate: post-migration verification for 20261209100000 (closed_customer_outbound_guards).
 -- READ ONLY: a read-only transaction that rolls back. Safe to run any time.
 --   npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f <this file>
 begin transaction read only;
 SELECT json_build_object(
   'all_pass', (SELECT system_identifier::text FROM pg_control_system()) = '7678069749886157684'
-    AND (SELECT max(version) FROM supabase_migrations.schema_migrations) = '20261205100000'
-    AND (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '20261205100000') = '8770523fd9c55ac9b4c0db760fbc18c5'
+    AND (SELECT max(version) FROM supabase_migrations.schema_migrations) = '20261209100000'
+    AND (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '20261209100000') = '05917e4dc866d82c99739c855295cc95'
     AND ((SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_call_logs_outbound_eligibility' AND tgrelid = 'public.call_logs'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_phone_numbers_closed_customer' AND tgrelid = 'public.phone_numbers'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_phone_numbers_admin_pause' AND tgrelid = 'public.phone_numbers'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_phone_numbers_admin_pause_change' AND tgrelid = 'public.phone_numbers'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_contacts_outbound_serialize' AND tgrelid = 'public.contacts'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_leads_outbound_serialize' AND tgrelid = 'public.leads'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_leads_do_not_contact_guard' AND tgrelid = 'public.leads'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_leads_do_not_contact_truncate_guard' AND tgrelid = 'public.leads'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_sarvam_agent_events_opt_out' AND tgrelid = 'public.sarvam_agent_events'::regclass AND tgenabled = 'O') = 1 AND (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_call_logs_opt_out' AND tgrelid = 'public.call_logs'::regclass AND tgenabled = 'O') = 1
      AND (SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, '-'), ',' ORDER BY column_name)
         FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'call_logs'

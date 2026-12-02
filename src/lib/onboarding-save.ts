@@ -6,7 +6,7 @@ import { describeBusinessHoursWriteError } from "./calendar/business-hours-valid
 /**
  * The setup wizard's data: what is already saved (to prefill it) and the save.
  *
- * The save is one database function (save_business_setup, migration 20261205090000): a single
+ * The save is one database function (save_business_setup, migration 20261209090000): a single
  * transaction, one submission at a time per customer. Two things are sent:
  *   changes  what the person edited on screen. Applied; a blank never replaces a saved value.
  *   initial  everything on screen, used only for what does not exist yet.

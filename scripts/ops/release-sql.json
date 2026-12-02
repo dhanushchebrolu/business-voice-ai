@@ -1,50 +1,50 @@
 {
-  "supabase/migrations/20261204090000_operator_bridge_token_scope.sql": [
+  "supabase/migrations/20261208090000_operator_bridge_token_scope.sql": [
     "c72ce5ff92c0f951765203fb ALTER TABLE public.operator_bridge_tokens ADD COLUMN IF NOT EXISTS organization_id uuid RE",
     "a4fc1d97826552a590482139 UPDATE public.operator_bridge_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND (",
     "fab2b8f0a8ea7ad86e7e99e0 CREATE UNIQUE INDEX IF NOT EXISTS idx_provisioning_runs_id_org ON public.provisioning_runs",
     "216af6efbeff15bbdd3b230a DO $$BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'operator_bridge_tok",
     "5e0bf34998c88ff6645d4c11 CREATE UNIQUE INDEX IF NOT EXISTS idx_operator_bridge_tokens_one_live ON public.operator_b"
   ],
-  "docs/production-rollback-20261204090000-operator-bridge-token-scope.sql": [
+  "docs/production-rollback-20261208090000-operator-bridge-token-scope.sql": [
     "00972c08b38ce43b711b5377 UPDATE public.operator_bridge_tokens SET revoked_at = now() WHERE revoked_at IS NULL",
     "fda8ca71350817e5146a4624 DROP INDEX IF EXISTS public.idx_operator_bridge_tokens_one_live",
     "9b137de1588d5c86bd37dbbf ALTER TABLE public.operator_bridge_tokens DROP CONSTRAINT IF EXISTS operator_bridge_tokens",
     "c50b30779de1a59dd60f05f9 DROP INDEX IF EXISTS public.idx_provisioning_runs_id_org"
   ],
-  "docs/gate-outbound-execute-20261204090000.sql": [
+  "docs/gate-outbound-execute-20261208090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "d8b5c79433094dc303175139 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "613dca4844f27016796ca7ce DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "c72ce5ff92c0f951765203fb ALTER TABLE public.operator_bridge_tokens ADD COLUMN IF NOT EXISTS organization_id uuid RE",
     "a4fc1d97826552a590482139 UPDATE public.operator_bridge_tokens SET revoked_at = now() WHERE revoked_at IS NULL AND (",
     "fab2b8f0a8ea7ad86e7e99e0 CREATE UNIQUE INDEX IF NOT EXISTS idx_provisioning_runs_id_org ON public.provisioning_runs",
     "216af6efbeff15bbdd3b230a DO $$BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'operator_bridge_tok",
     "5e0bf34998c88ff6645d4c11 CREATE UNIQUE INDEX IF NOT EXISTS idx_operator_bridge_tokens_one_live ON public.operator_b",
-    "f84d741afb167d492c856e64 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
-    "43884ff8a473e987309ed13f DO $check$BEGIN IF NOT ((SELECT string_agg(column_name || ':' || data_type || ':' || is_nu",
-    "79c189e86e363769de81047f SELECT json_build_object( 'applied', '20261204090000', 'system_identifier', (SELECT system"
+    "49a091e208412ed23ea0ddaf INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "5b012bbe55e13ffc87d638f8 DO $check$BEGIN IF NOT ((SELECT string_agg(column_name || ':' || data_type || ':' || is_nu",
+    "87ffa034faa0522020c2c080 SELECT json_build_object( 'applied', '20261208090000', 'system_identifier', (SELECT system"
   ],
-  "docs/gate-outbound-verify-20261204090000.sql": [
+  "docs/gate-outbound-verify-20261208090000.sql": [
     "4446d71319685acdbe42439f begin transaction read only",
-    "115b3c7eabab0f68af3338e1 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "49b3d528bb97f350d5931902 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
     "da25480fb483e6ce3d30f1a1 rollback"
   ],
-  "docs/gate-outbound-rollback-20261204090000.sql": [
+  "docs/gate-outbound-rollback-20261208090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "65da4175a3a37e84464d9a5b DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "24183db306260e79369c07c2 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "00972c08b38ce43b711b5377 UPDATE public.operator_bridge_tokens SET revoked_at = now() WHERE revoked_at IS NULL",
     "fda8ca71350817e5146a4624 DROP INDEX IF EXISTS public.idx_operator_bridge_tokens_one_live",
     "9b137de1588d5c86bd37dbbf ALTER TABLE public.operator_bridge_tokens DROP CONSTRAINT IF EXISTS operator_bridge_tokens",
     "c50b30779de1a59dd60f05f9 DROP INDEX IF EXISTS public.idx_provisioning_runs_id_org",
-    "135e89b83adf61316d808086 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261204090000'",
-    "5b1c15b4892ccd25766fe32a DO $check$BEGIN IF NOT (to_regclass('public.operator_bridge_tokens') IS NOT NULL AND NOT E",
-    "7642439aac32d6a8bc0d5cfe SELECT json_build_object( 'rolled_back', '20261204090000', 'latest_migration', (SELECT max"
+    "6025793cd240a7bbca441594 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261208090000'",
+    "c5a73c5d5c02472fbb4cfe46 DO $check$BEGIN IF NOT (to_regclass('public.operator_bridge_tokens') IS NOT NULL AND NOT E",
+    "a2334f0075c098f0938033f2 SELECT json_build_object( 'rolled_back', '20261208090000', 'latest_migration', (SELECT max"
   ],
-  "supabase/migrations/20261205090000_business_setup_save.sql": [
+  "supabase/migrations/20261209090000_business_setup_save.sql": [
     "d75845f8291ae71133f93d0a CREATE OR REPLACE FUNCTION public.lock_business_setup(_org uuid) RETURNS void LANGUAGE sql",
     "a99997a77812005100d14d76 CREATE OR REPLACE FUNCTION public.save_business_setup(_org uuid, _initial jsonb, _changes ",
     "129ca5d7ae2980d34b0c19be REVOKE ALL ON FUNCTION public.lock_business_setup(uuid) FROM PUBLIC, anon",
@@ -52,44 +52,44 @@
     "0753915805916074f3ebf6f3 REVOKE ALL ON FUNCTION public.save_business_setup(uuid, jsonb, jsonb) FROM PUBLIC, anon",
     "da9bf04446ab5ad1b4eb8052 GRANT EXECUTE ON FUNCTION public.save_business_setup(uuid, jsonb, jsonb) TO authenticated"
   ],
-  "docs/production-rollback-20261205090000-business-setup-save.sql": [
-    "2db048c5ff37c7fbfa465bfd DO $$BEGIN IF to_regprocedure('public.one_setup_per_customer()') IS NOT NULL THEN RAISE EX",
+  "docs/production-rollback-20261209090000-business-setup-save.sql": [
+    "26b939c86fa86379cf6eae77 DO $$BEGIN IF to_regprocedure('public.one_setup_per_customer()') IS NOT NULL THEN RAISE EX",
     "6fb6239b7fefbb6206407a75 DROP FUNCTION IF EXISTS public.save_business_setup(uuid, jsonb, jsonb)",
     "493bffd0e0bd777b68d18ca8 DROP FUNCTION IF EXISTS public.lock_business_setup(uuid)"
   ],
-  "docs/gate-outbound-execute-20261205090000.sql": [
+  "docs/gate-outbound-execute-20261209090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "cf16a10d79802ba27af747a9 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "f437b858e27df485d5c8b791 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "d75845f8291ae71133f93d0a CREATE OR REPLACE FUNCTION public.lock_business_setup(_org uuid) RETURNS void LANGUAGE sql",
     "a99997a77812005100d14d76 CREATE OR REPLACE FUNCTION public.save_business_setup(_org uuid, _initial jsonb, _changes ",
     "129ca5d7ae2980d34b0c19be REVOKE ALL ON FUNCTION public.lock_business_setup(uuid) FROM PUBLIC, anon",
     "6c12bd017455cfda216e10ab GRANT EXECUTE ON FUNCTION public.lock_business_setup(uuid) TO authenticated",
     "0753915805916074f3ebf6f3 REVOKE ALL ON FUNCTION public.save_business_setup(uuid, jsonb, jsonb) FROM PUBLIC, anon",
     "da9bf04446ab5ad1b4eb8052 GRANT EXECUTE ON FUNCTION public.save_business_setup(uuid, jsonb, jsonb) TO authenticated",
-    "18b64e781204846a33b8b912 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
-    "d484b29011df00eca04da840 DO $check$BEGIN IF NOT ((SELECT NOT prosecdef AND proconfig = ARRAY['search_path=public'] ",
-    "9849fbd7817d851fa478ced9 SELECT json_build_object( 'applied', '20261205090000', 'system_identifier', (SELECT system"
+    "8da59ad597e55df62f7648d3 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "adf87d4eea904d88e4a3da95 DO $check$BEGIN IF NOT ((SELECT NOT prosecdef AND proconfig = ARRAY['search_path=public'] ",
+    "7bad8903bd5581a887a8f5d7 SELECT json_build_object( 'applied', '20261209090000', 'system_identifier', (SELECT system"
   ],
-  "docs/gate-outbound-verify-20261205090000.sql": [
+  "docs/gate-outbound-verify-20261209090000.sql": [
     "4446d71319685acdbe42439f begin transaction read only",
-    "2f7a56306ebdc9733cea3fe8 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "900d5f6c00e8cab8d066d740 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
     "da25480fb483e6ce3d30f1a1 rollback"
   ],
-  "docs/gate-outbound-rollback-20261205090000.sql": [
+  "docs/gate-outbound-rollback-20261209090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "5706c194c4a35cdc426d22f0 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
-    "2db048c5ff37c7fbfa465bfd DO $$BEGIN IF to_regprocedure('public.one_setup_per_customer()') IS NOT NULL THEN RAISE EX",
+    "0e38cc2085e3476186ab0b22 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "26b939c86fa86379cf6eae77 DO $$BEGIN IF to_regprocedure('public.one_setup_per_customer()') IS NOT NULL THEN RAISE EX",
     "6fb6239b7fefbb6206407a75 DROP FUNCTION IF EXISTS public.save_business_setup(uuid, jsonb, jsonb)",
     "493bffd0e0bd777b68d18ca8 DROP FUNCTION IF EXISTS public.lock_business_setup(uuid)",
-    "5f874127e83b099152603fbf DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261205090000'",
-    "3b30855105e5668eb0ff0e22 DO $check$BEGIN IF NOT (to_regprocedure('public.save_business_setup(uuid, jsonb, jsonb)') ",
-    "69a7102dd7d3b624e0262c35 SELECT json_build_object( 'rolled_back', '20261205090000', 'latest_migration', (SELECT max"
+    "7260991ec28baf9f3694e118 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261209090000'",
+    "88ceb3784a7a88c0408c52ca DO $check$BEGIN IF NOT (to_regprocedure('public.save_business_setup(uuid, jsonb, jsonb)') ",
+    "2e56e1df84b9d2c387bfd187 SELECT json_build_object( 'rolled_back', '20261209090000', 'latest_migration', (SELECT max"
   ],
-  "supabase/migrations/20261205100000_closed_customer_outbound_guards.sql": [
+  "supabase/migrations/20261209100000_closed_customer_outbound_guards.sql": [
     "654e4adc6239a8dae397f28e ALTER TABLE public.call_logs ADD COLUMN IF NOT EXISTS dial_authorized_at timestamptz",
     "aa1125fb3c106a342126ba10 CREATE OR REPLACE FUNCTION public.outbound_admin_paused(_org uuid) RETURNS boolean LANGUAG",
     "f7973319cb0532d87e952b58 CREATE OR REPLACE FUNCTION public.outbound_destination_suppressed(_org uuid, _destination ",
@@ -146,7 +146,7 @@
     "68b1ee0ea8befa82974a8183 REVOKE ALL ON FUNCTION public.authorize_outbound_dial(uuid) FROM PUBLIC, anon, authenticat",
     "5e38ebf3407e2979e67b5f1d GRANT EXECUTE ON FUNCTION public.authorize_outbound_dial(uuid) TO service_role"
   ],
-  "docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql": [
+  "docs/production-rollback-20261209100000-closed-customer-outbound-guards.sql": [
     "ad03e2999f2774c9e28ceb09 DROP TRIGGER IF EXISTS trg_call_logs_opt_out ON public.call_logs",
     "f639c363780e54893154394a DROP TRIGGER IF EXISTS trg_sarvam_agent_events_opt_out ON public.sarvam_agent_events",
     "6eeb9209d10ffbef800b057c DROP TRIGGER IF EXISTS trg_leads_do_not_contact_truncate_guard ON public.leads",
@@ -174,11 +174,11 @@
     "a4ff7e00ed191d1e7755e839 DROP FUNCTION IF EXISTS public.outbound_admin_paused(uuid)",
     "06897c830eee01b684dd9756 ALTER TABLE public.call_logs DROP COLUMN IF EXISTS dial_authorized_at"
   ],
-  "docs/gate-outbound-execute-20261205100000.sql": [
+  "docs/gate-outbound-execute-20261209100000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "12bb34917a8d3ecfa2312a09 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "652009461bcc48a268811a4c DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "654e4adc6239a8dae397f28e ALTER TABLE public.call_logs ADD COLUMN IF NOT EXISTS dial_authorized_at timestamptz",
     "aa1125fb3c106a342126ba10 CREATE OR REPLACE FUNCTION public.outbound_admin_paused(_org uuid) RETURNS boolean LANGUAG",
     "f7973319cb0532d87e952b58 CREATE OR REPLACE FUNCTION public.outbound_destination_suppressed(_org uuid, _destination ",
@@ -234,20 +234,20 @@
     "6d246e8b3d0516a71fde66cf REVOKE ALL ON FUNCTION public.guard_closed_customer_number() FROM PUBLIC, anon, authentica",
     "68b1ee0ea8befa82974a8183 REVOKE ALL ON FUNCTION public.authorize_outbound_dial(uuid) FROM PUBLIC, anon, authenticat",
     "5e38ebf3407e2979e67b5f1d GRANT EXECUTE ON FUNCTION public.authorize_outbound_dial(uuid) TO service_role",
-    "0bf1546f610a3121512ef708 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
-    "9884ab7d402d76d117064287 DO $check$BEGIN IF NOT ((SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_call_logs_out",
-    "f76476eb97429684f1707bbd SELECT json_build_object( 'applied', '20261205100000', 'system_identifier', (SELECT system"
+    "e0d77603080a884e90ae8ae6 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "dd323856d2ab969c0ec0a221 DO $check$BEGIN IF NOT ((SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_call_logs_out",
+    "d1945a6f188d9defa6bdfa0d SELECT json_build_object( 'applied', '20261209100000', 'system_identifier', (SELECT system"
   ],
-  "docs/gate-outbound-verify-20261205100000.sql": [
+  "docs/gate-outbound-verify-20261209100000.sql": [
     "4446d71319685acdbe42439f begin transaction read only",
-    "d224831ae5ca0af0f39d2c79 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "546d6d369105d3e91ed5233c SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
     "da25480fb483e6ce3d30f1a1 rollback"
   ],
-  "docs/gate-outbound-rollback-20261205100000.sql": [
+  "docs/gate-outbound-rollback-20261209100000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "b820fe557982278b85feccb2 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "5abb1daa2b8af935bb8546f2 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "ad03e2999f2774c9e28ceb09 DROP TRIGGER IF EXISTS trg_call_logs_opt_out ON public.call_logs",
     "f639c363780e54893154394a DROP TRIGGER IF EXISTS trg_sarvam_agent_events_opt_out ON public.sarvam_agent_events",
     "6eeb9209d10ffbef800b057c DROP TRIGGER IF EXISTS trg_leads_do_not_contact_truncate_guard ON public.leads",
@@ -274,11 +274,11 @@
     "58f6b96d88437d17928378e8 DROP FUNCTION IF EXISTS public.outbound_destination_suppressed(uuid, text)",
     "a4ff7e00ed191d1e7755e839 DROP FUNCTION IF EXISTS public.outbound_admin_paused(uuid)",
     "06897c830eee01b684dd9756 ALTER TABLE public.call_logs DROP COLUMN IF EXISTS dial_authorized_at",
-    "5f99cbffcbf4a84102a0f2f0 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261205100000'",
-    "699c81a3375f5a65f292fadf DO $check$BEGIN IF NOT (to_regprocedure('public.outbound_ineligibility(uuid, uuid)') IS NU",
-    "61c6957c979982af4b8a1cb9 SELECT json_build_object( 'rolled_back', '20261205100000', 'latest_migration', (SELECT max"
+    "35d427c1e81000ecc3e77884 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261209100000'",
+    "39325aaefacf9337e75cf860 DO $check$BEGIN IF NOT (to_regprocedure('public.outbound_ineligibility(uuid, uuid)') IS NU",
+    "f6519749c2bb89537b1e2e79 SELECT json_build_object( 'rolled_back', '20261209100000', 'latest_migration', (SELECT max"
   ],
-  "supabase/migrations/20261206090000_business_setup_guard.sql": [
+  "supabase/migrations/20261210090000_business_setup_guard.sql": [
     "fbad630eafb2fc2daaf6069e CREATE OR REPLACE FUNCTION public.one_setup_per_customer() RETURNS trigger LANGUAGE plpgsq",
     "9704a681e2e4af807cd0fc9a REVOKE ALL ON FUNCTION public.one_setup_per_customer() FROM PUBLIC, anon, authenticated",
     "5cc80a8545c7f31b5f10bd07 DROP TRIGGER IF EXISTS trg_businesses_one_per_customer ON public.businesses",
@@ -286,41 +286,41 @@
     "b67ccfe92c2074128cbaf89d DROP TRIGGER IF EXISTS trg_agent_configs_one_per_customer ON public.agent_configs",
     "403ed486fb0da5837949ebef CREATE TRIGGER trg_agent_configs_one_per_customer BEFORE INSERT ON public.agent_configs FO"
   ],
-  "docs/production-rollback-20261206090000-business-setup-guard.sql": [
+  "docs/production-rollback-20261210090000-business-setup-guard.sql": [
     "5cc80a8545c7f31b5f10bd07 DROP TRIGGER IF EXISTS trg_businesses_one_per_customer ON public.businesses",
     "b67ccfe92c2074128cbaf89d DROP TRIGGER IF EXISTS trg_agent_configs_one_per_customer ON public.agent_configs",
     "d46d2ea0ac951224b74ff0c3 DROP FUNCTION IF EXISTS public.one_setup_per_customer()"
   ],
-  "docs/gate-outbound-execute-20261206090000.sql": [
+  "docs/gate-outbound-execute-20261210090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "59f6ac2fd61b78b152bb7ce7 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "526aeaf97ad76b36dcdd5eca DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "fbad630eafb2fc2daaf6069e CREATE OR REPLACE FUNCTION public.one_setup_per_customer() RETURNS trigger LANGUAGE plpgsq",
     "9704a681e2e4af807cd0fc9a REVOKE ALL ON FUNCTION public.one_setup_per_customer() FROM PUBLIC, anon, authenticated",
     "5cc80a8545c7f31b5f10bd07 DROP TRIGGER IF EXISTS trg_businesses_one_per_customer ON public.businesses",
     "e842a3413411e7dea9eac75e CREATE TRIGGER trg_businesses_one_per_customer BEFORE INSERT ON public.businesses FOR EACH",
     "b67ccfe92c2074128cbaf89d DROP TRIGGER IF EXISTS trg_agent_configs_one_per_customer ON public.agent_configs",
     "403ed486fb0da5837949ebef CREATE TRIGGER trg_agent_configs_one_per_customer BEFORE INSERT ON public.agent_configs FO",
-    "485c37b0857b2d666dda2677 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
-    "b59bb6207b0c051383cc65d2 DO $check$BEGIN IF NOT ((SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_businesses_on",
-    "06d08ed424eff8bd81f98733 SELECT json_build_object( 'applied', '20261206090000', 'system_identifier', (SELECT system"
+    "de1dd51bda566206e75bea1f INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "d9d5cc9f1319afd4b549a61d DO $check$BEGIN IF NOT ((SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_businesses_on",
+    "0eacae476993a1db258c2f38 SELECT json_build_object( 'applied', '20261210090000', 'system_identifier', (SELECT system"
   ],
-  "docs/gate-outbound-verify-20261206090000.sql": [
+  "docs/gate-outbound-verify-20261210090000.sql": [
     "4446d71319685acdbe42439f begin transaction read only",
-    "aede53c5be637bf569345c66 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "b3a9feac5b7125c5010f6dae SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
     "da25480fb483e6ce3d30f1a1 rollback"
   ],
-  "docs/gate-outbound-rollback-20261206090000.sql": [
+  "docs/gate-outbound-rollback-20261210090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "fa35656e96f3c3d8b4734cf6 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "8cb3f2e943041a4257d1f9de DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "5cc80a8545c7f31b5f10bd07 DROP TRIGGER IF EXISTS trg_businesses_one_per_customer ON public.businesses",
     "b67ccfe92c2074128cbaf89d DROP TRIGGER IF EXISTS trg_agent_configs_one_per_customer ON public.agent_configs",
     "d46d2ea0ac951224b74ff0c3 DROP FUNCTION IF EXISTS public.one_setup_per_customer()",
-    "c4ae6954a34029582a38cb31 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261206090000'",
-    "7d0f9c618b8175f5b864846a DO $check$BEGIN IF NOT (to_regprocedure('public.one_setup_per_customer()') IS NULL AND to_",
-    "ed9e828d959296c5a1b9b1ce SELECT json_build_object( 'rolled_back', '20261206090000', 'latest_migration', (SELECT max"
+    "f3ed4467c172708f51b3613d DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261210090000'",
+    "a4a93d201d484e6ead2b40b3 DO $check$BEGIN IF NOT (to_regprocedure('public.one_setup_per_customer()') IS NULL AND to_",
+    "40885bf0eaf8d961227c922c SELECT json_build_object( 'rolled_back', '20261210090000', 'latest_migration', (SELECT max"
   ]
 }

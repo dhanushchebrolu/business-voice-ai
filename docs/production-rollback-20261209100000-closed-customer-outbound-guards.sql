@@ -1,4 +1,4 @@
--- Rollback of 20261205100000_closed_customer_outbound_guards.sql.
+-- Rollback of 20261209100000_closed_customer_outbound_guards.sql.
 -- NOT run automatically. Permitted only while the build that was live before the release still
 -- serves all traffic (an abandoned release). PROHIBITED once the release Worker is deployed
 -- (docs/production-deployment-runbook.md, step 15). The release

@@ -1,11 +1,11 @@
--- Outbound gate: post-migration verification for 20261204090000 (operator_bridge_token_scope).
+-- Outbound gate: post-migration verification for 20261208090000 (operator_bridge_token_scope).
 -- READ ONLY: a read-only transaction that rolls back. Safe to run any time.
 --   npx -y supabase@2.120.0 db query --linked --project-ref eorazvlmqwunmhwviocn -f <this file>
 begin transaction read only;
 SELECT json_build_object(
   'all_pass', (SELECT system_identifier::text FROM pg_control_system()) = '7678069749886157684'
-    AND (SELECT max(version) FROM supabase_migrations.schema_migrations) = '20261204090000'
-    AND (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '20261204090000') = '4a7926ac665ca32e7084c7f70470cdd3'
+    AND (SELECT max(version) FROM supabase_migrations.schema_migrations) = '20261208090000'
+    AND (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '20261208090000') = 'f3b6c6fd698ee0fcce4c043a05a6fb0b'
     AND ((SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, '-'), ',' ORDER BY column_name)
         FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'operator_bridge_tokens'
          AND column_name IN ('agent_role', 'organization_id', 'run_id')) = 'agent_role:text:YES:-,organization_id:uuid:YES:-,run_id:uuid:YES:-'

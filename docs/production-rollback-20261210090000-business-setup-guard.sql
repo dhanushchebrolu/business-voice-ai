@@ -1,4 +1,4 @@
--- Rollback of 20261206090000_business_setup_guard.sql.
+-- Rollback of 20261210090000_business_setup_guard.sql.
 -- NOT run automatically. Safe with either version of the code, and the only migration of this
 -- release that may be rolled back while the release Worker is live: it only removes the guard, so
 -- an old wizard tab behaves as it did before and the new wizard is unaffected. No row changes.

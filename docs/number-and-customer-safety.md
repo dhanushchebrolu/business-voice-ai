@@ -151,7 +151,7 @@ cancelled or archived customer. It must still be absent in production.
 - **Not covered:** opt-outs said before this migration are not backfilled; no entry is made when no
   call record ever arrives, the caller number is withheld or unreadable, or Sarvam places the call.
 
-## Database enforcement (migration 20261205100000)
+## Database enforcement (migration 20261209100000)
 
 A new outbound call row is refused for a closed customer, a locked phone service, an admin pause, an
 ineligible number or a do-not-call destination. Each call must then be authorized by

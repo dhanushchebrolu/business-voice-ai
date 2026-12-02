@@ -288,10 +288,10 @@ const GUARD_TRIGGERS = [
   ["trg_agent_configs_one_per_customer", "agent_configs"],
 ];
 
-GATES[20261204090000] = {
+GATES[20261208090000] = {
   name: "operator_bridge_token_scope",
-  previous: "20261203090000",
-  rollback: "docs/production-rollback-20261204090000-operator-bridge-token-scope.sql",
+  previous: "20261207090000",
+  rollback: "docs/production-rollback-20261208090000-operator-bridge-token-scope.sql",
   extraTables: SETUP_TABLES,
   outboundPrecondition: false,
   approval: true,
@@ -311,10 +311,10 @@ GATES[20261204090000] = {
            AND (to_jsonb(t) ->> 'organization_id' IS NULL OR to_jsonb(t) ->> 'run_id' IS NULL))`,
   newColumns: {},
 };
-GATES[20261205090000] = {
+GATES[20261209090000] = {
   name: "business_setup_save",
-  previous: "20261204090000",
-  rollback: "docs/production-rollback-20261205090000-business-setup-save.sql",
+  previous: "20261208090000",
+  rollback: "docs/production-rollback-20261209090000-business-setup-save.sql",
   extraTables: SETUP_TABLES,
   outboundPrecondition: false,
   approval: true,
@@ -371,10 +371,10 @@ const CLOSED_TRIGGERS = [
 const serverOnly = (sig) =>
   `NOT has_function_privilege('authenticated', 'public.${sig}', 'EXECUTE')
      AND NOT has_function_privilege('anon', 'public.${sig}', 'EXECUTE')`;
-GATES[20261205100000] = {
+GATES[20261209100000] = {
   name: "closed_customer_outbound_guards",
-  previous: "20261205090000",
-  rollback: "docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql",
+  previous: "20261209090000",
+  rollback: "docs/production-rollback-20261209100000-closed-customer-outbound-guards.sql",
   extraTables: SETUP_TABLES,
   outboundPrecondition: false,
   approval: true,
@@ -403,10 +403,10 @@ GATES[20261205100000] = {
      AND NOT has_table_privilege('service_role', '${TICKETS}', 'INSERT, UPDATE, DELETE, TRUNCATE')`,
   newColumns: { call_logs: ["dial_authorized_at"] },
 };
-GATES[20261206090000] = {
+GATES[20261210090000] = {
   name: "business_setup_guard",
-  previous: "20261205100000",
-  rollback: "docs/production-rollback-20261206090000-business-setup-guard.sql",
+  previous: "20261209100000",
+  rollback: "docs/production-rollback-20261210090000-business-setup-guard.sql",
   extraTables: SETUP_TABLES,
   outboundPrecondition: false,
   approval: true,

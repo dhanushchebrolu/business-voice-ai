@@ -131,7 +131,7 @@ describe("existing agent onboarding still works — every column the wizard's sa
     const saveSrc = readRepoFile(
       "supabase",
       "migrations",
-      "20261205090000_business_setup_save.sql",
+      "20261209090000_business_setup_save.sql",
     );
     assert.match(saveSrc, /FUNCTION public\.save_business_setup[\s\S]*?SECURITY INVOKER/);
     const insert = saveSrc.match(/INSERT INTO public\.agent_configs \(([^)]*)\)/);

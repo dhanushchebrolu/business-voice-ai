@@ -3,7 +3,7 @@
 -- Run it in the Supabase dashboard SQL editor of project eorazvlmqwunmhwviocn (runbook, step 4).
 -- Not with `supabase db query --linked`: that first creates a temporary login role with write rights.
 -- Works on the schema as it is before and after the four release migrations
--- (20261204090000, 20261205090000, 20261205100000, 20261206090000). No names, e-mail
+-- (20261208090000, 20261209090000, 20261209100000, 20261210090000). No names, e-mail
 -- addresses, full phone numbers or token values are selected.
 begin transaction read only;
 SELECT json_build_object(
@@ -17,7 +17,7 @@ SELECT json_build_object(
                          WHERE version >= '20261123090000'),
     'transaction_read_only', current_setting('transaction_read_only')),
 
-  -- 20261205100000: expect false and 0 before it, true and 10 after it.
+  -- 20261209100000: expect false and 0 before it, true and 10 after it.
   'outbound_guard', json_build_object(
     'dial_column', EXISTS (SELECT 1 FROM information_schema.columns
        WHERE table_schema = 'public' AND table_name = 'call_logs' AND column_name = 'dial_authorized_at'),

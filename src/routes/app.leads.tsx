@@ -58,7 +58,7 @@ function LeadsPage() {
         "This person asked not to be contacted. Why should they be removed from the do-not-contact list? (owners and admins only)",
       );
       if (reason === null) return;
-      // reverse_lead_opt_out (migration 20261205100000) is not in the generated types yet.
+      // reverse_lead_opt_out (migration 20261209100000) is not in the generated types yet.
       const rpc = supabase.rpc.bind(supabase) as unknown as (
         fn: string,
         args: Record<string, unknown>,

@@ -17,17 +17,17 @@ import {
 
 /**
  * REHEARSAL of the production release on a disposable PostgreSQL cluster: the schema as
- * production has it (history ends at 20261203090000), production-like grants, existing customers,
+ * production has it (history ends at 20261207090000), production-like grants, existing customers,
  * then each gate script in order and each rollback in reverse. At every stage the database is
- * driven the way the LIVE build (b60b77f) drives it, and the way the new build does, so the
+ * driven the way the LIVE build (main 67d6614, provisioning code of b60b77f) drives it, and the way the new build does, so the
  * compatibility claims in docs/production-migration-checklist.md are facts, not expectations.
  * Production is never contacted.
  */
 
 const migrationsDir = dirname(fileURLToPath(import.meta.url));
 const root = join(migrationsDir, "..", "..");
-const APPLIED = "20261203090000";
-const PENDING = ["20261204090000", "20261205090000", "20261205100000", "20261206090000"] as const;
+const APPLIED = "20261207090000";
+const PENDING = ["20261208090000", "20261209090000", "20261209100000", "20261210090000"] as const;
 const [SCOPE, SAVE, CALLS, GUARD] = PENDING;
 const FILES = readdirSync(migrationsDir)
   .filter((f) => /^\d{14}_.*\.sql$/.test(f))
@@ -497,7 +497,7 @@ describe("release rehearsal", () => {
   test("removing the guard restores the live wizard's behaviour; the new one is unaffected", (t) => {
     if (!ready(t)) return;
     assert.equal(
-      locks(source("docs/production-rollback-20261206090000-business-setup-guard.sql")),
+      locks(source("docs/production-rollback-20261210090000-business-setup-guard.sql")),
       "agent_configs:AccessExclusiveLock,businesses:AccessExclusiveLock",
     );
     undo(GUARD);
@@ -511,7 +511,7 @@ describe("release rehearsal", () => {
   test("removing the closed customer guards leaves both wizards working", (t) => {
     if (!ready(t)) return;
     assert.equal(
-      locks(source("docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql")),
+      locks(source("docs/production-rollback-20261209100000-closed-customer-outbound-guards.sql")),
       [
         "call_logs:AccessExclusiveLock",
         "contacts:AccessExclusiveLock",
@@ -529,7 +529,7 @@ describe("release rehearsal", () => {
   test("removing the function leaves the live wizard working and breaks only the new one", (t) => {
     if (!ready(t)) return;
     assert.equal(
-      locks(source("docs/production-rollback-20261205090000-business-setup-save.sql")),
+      locks(source("docs/production-rollback-20261209090000-business-setup-save.sql")),
       "",
     );
     undo(SAVE);
@@ -546,7 +546,7 @@ describe("release rehearsal", () => {
       INSERT INTO public.operator_bridge_tokens (token_hash, token_prefix, created_by, expires_at, organization_id, run_id, agent_role)
       SELECT 'new-build', 'cbr_new', '${c.user}', now() + interval '1 hour', '${c.org}', id, 'inbound' FROM job;`);
     assert.equal(
-      locks(source("docs/production-rollback-20261204090000-operator-bridge-token-scope.sql")),
+      locks(source("docs/production-rollback-20261208090000-operator-bridge-token-scope.sql")),
       "operator_bridge_tokens:AccessExclusiveLock,organizations:AccessExclusiveLock,provisioning_runs:AccessExclusiveLock",
     );
     undo(SCOPE);

@@ -23,7 +23,7 @@ trigger `customer_activate`) through the existing idempotent pipeline
 | Admin actions on the provisioning page (run, register an agent) | yes (a deliberate operator step)                                    |
 | Background sweep                                                | never creates a job; continues existing ones                        |
 
-### The setup wizard (migrations `20261205090000` before deploying, `20261206090000` after)
+### The setup wizard (migrations `20261209090000` before deploying, `20261210090000` after)
 
 - It opens with everything already saved (the receptionist's business, else the first one) and does
   not open until that has been read; a failed read offers a retry.
@@ -33,11 +33,11 @@ trigger `customer_activate`) through the existing idempotent pipeline
   use the Business page). Untouched days keep their own hours and breaks. The same submission again
   writes nothing. Two people editing the same field: the later save wins.
 - A browser session cannot insert a second business or receptionist for a customer (trigger,
-  `20261206090000`). Server-side writes can, and existing duplicate records are left exactly as they
+  `20261210090000`). Server-side writes can, and existing duplicate records are left exactly as they
   are.
 - A customer with no receptionist record is sent back to the wizard.
 - Two migrations because the build that is live today saves the wizard with direct inserts:
-  `20261205090000` (the function) does not affect it; `20261206090000` (the trigger) would refuse its
+  `20261209090000` (the function) does not affect it; `20261210090000` (the trigger) would refuse its
   retry after a failed save, so apply it only after this code is live; it is the one migration that may
   be rolled back while this code is live. See `production-migration-checklist.md` and `production-deployment-runbook.md`.
 
@@ -396,8 +396,8 @@ mistake). Refused while the job is running; try again.
 
 ## Bridge token scope, tool binding and sweep fairness
 
-**Bridge token scope** (migration `20261204090000`, **apply before deploying this code**; rollback in
-`docs/production-rollback-20261204090000-operator-bridge-token-scope.sql`):
+**Bridge token scope** (migration `20261208090000`, **apply before deploying this code**; rollback in
+`docs/production-rollback-20261208090000-operator-bridge-token-scope.sql`):
 
 - One customer, one provisioning job, the inbound agent. Any other work order id answers "not found".
 - 1 hour by default, 4 at most. A new token for the job revokes the previous one.

@@ -150,11 +150,11 @@ explain each.
 $id = docker exec -e PGPASSWORD=postgres $c psql -h 127.0.0.1 -U postgres -d postgres -At -c "select system_identifier from pg_control_system()"
 ```
 
-Build local gate scripts (**never into `docs/`**) for `20261204090000`, `20261205090000`,
-`20261205100000` and `20261206090000`, one command each:
+Build local gate scripts (**never into `docs/`**) for `20261208090000`, `20261209090000`,
+`20261209100000` and `20261210090000`, one command each:
 
 ```powershell
-node scripts/build-gate-outbound-package.mjs 20261204090000 --system-id $id --database postgres --out "$backup\gates"
+node scripts/build-gate-outbound-package.mjs 20261208090000 --system-id $id --database postgres --out "$backup\gates"
 ```
 
 (Create `$backup\gates` first.) For each version in order: type the approval phrase into the local
@@ -162,7 +162,7 @@ execute script, copy it in, run it, then copy and run its verify script the same
 `--single-transaction`.
 
 ```powershell
-docker cp "$backupgatesgate-outbound-execute-20261204090000.sql" "${c}:/tmp/gate.sql"
+docker cp "$backupgatesgate-outbound-execute-20261208090000.sql" "${c}:/tmp/gate.sql"
 ```
 
 ```powershell

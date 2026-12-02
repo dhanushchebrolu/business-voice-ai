@@ -3,7 +3,7 @@
 -- Additive on operator_bridge_tokens (20261203090000): three scope columns, constraints and an
 -- index. Tokens issued before this migration have no scope, so they are revoked here (they live
 -- at most hours). Apply BEFORE deploying the code that reads these columns.
--- Re-runnable. Rollback: docs/production-rollback-20261204090000-operator-bridge-token-scope.sql
+-- Re-runnable. Rollback: docs/production-rollback-20261208090000-operator-bridge-token-scope.sql
 
 ALTER TABLE public.operator_bridge_tokens
   ADD COLUMN IF NOT EXISTS organization_id uuid REFERENCES public.organizations(id) ON DELETE CASCADE,

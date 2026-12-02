@@ -15,20 +15,20 @@ import {
 } from "./pg-test-cluster.ts";
 
 /**
- * 20261205100000 against a real, disposable PostgreSQL: a closed customer reserves and dials
+ * 20261209100000 against a real, disposable PostgreSQL: a closed customer reserves and dials
  * nothing and gets no number, and a closure made at the same moment (a second psql process) is
  * never slipped past. Production is never contacted.
  */
 
 const migrationsDir = dirname(fileURLToPath(import.meta.url));
-const MIGRATION = "20261205100000_closed_customer_outbound_guards.sql";
+const MIGRATION = "20261209100000_closed_customer_outbound_guards.sql";
 const FILES = readdirSync(migrationsDir)
   .filter((f) => /^\d{14}_.*\.sql$/.test(f))
   .sort();
 const ROLLBACK = readFileSync(
   join(
     migrationsDir,
-    "../../docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql",
+    "../../docs/production-rollback-20261209100000-closed-customer-outbound-guards.sql",
   ),
   "utf8",
 );

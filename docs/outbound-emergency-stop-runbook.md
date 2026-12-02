@@ -14,7 +14,7 @@ Use layer 1 first: it is one SQL file and needs no deploy. Add layer 2 if the
 database cannot be reached or the stop must survive a schema rollback (the
 rollback deletes the setting row; a missing row means **not stopped**).
 
-After migration `20261205100000`, `authorize_outbound_dial` also reads the database stop just before
+After migration `20261209100000`, `authorize_outbound_dial` also reads the database stop just before
 each provider request.
 
 **Campaigns that Sarvam paces itself** (created in the Sarvam console) are paused by the scheduled

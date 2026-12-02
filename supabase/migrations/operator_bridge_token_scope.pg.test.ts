@@ -14,19 +14,19 @@ import {
 } from "./pg-test-cluster.ts";
 
 /**
- * REAL-PostgreSQL coverage for 20261204090000 (bridge tokens scoped to one customer, job and
+ * REAL-PostgreSQL coverage for 20261208090000 (bridge tokens scoped to one customer, job and
  * role): legacy tokens are revoked, an unscoped or cross-customer token cannot exist live,
  * one live token per job and role, re-runnable, and the rollback revokes before dropping.
  */
 
 const migrationsDir = dirname(fileURLToPath(import.meta.url));
-const NEW = "20261204090000_operator_bridge_token_scope.sql";
+const NEW = "20261208090000_operator_bridge_token_scope.sql";
 const ROLLBACK = join(
   migrationsDir,
   "..",
   "..",
   "docs",
-  "production-rollback-20261204090000-operator-bridge-token-scope.sql",
+  "production-rollback-20261208090000-operator-bridge-token-scope.sql",
 );
 const EARLIER = readdirSync(migrationsDir)
   .filter((f) => /^\d{14}_.*\.sql$/.test(f) && f < NEW)
@@ -153,7 +153,7 @@ after(() => {
   if (cluster) teardownCluster(cluster);
 });
 
-describe("20261204090000 operator bridge token scope", () => {
+describe("20261208090000 operator bridge token scope", () => {
   test("a token issued before the migration is revoked", (t) => {
     if (!ready(t)) return;
     assert.deepEqual(

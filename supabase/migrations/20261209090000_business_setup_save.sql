@@ -12,9 +12,9 @@
 --
 -- PHASE 1 of 2, backward compatible: it only adds two functions. The currently live wizard keeps
 -- working exactly as before. Apply BEFORE deploying the code that calls the function. The guard
--- against direct duplicate inserts is phase 2 (20261206090000), applied AFTER that code is live.
+-- against direct duplicate inserts is phase 2 (20261210090000), applied AFTER that code is live.
 -- Re-runnable. No existing row changes.
--- Rollback: docs/production-rollback-20261205090000-business-setup-save.sql
+-- Rollback: docs/production-rollback-20261209090000-business-setup-save.sql
 
 CREATE OR REPLACE FUNCTION public.lock_business_setup(_org uuid)
 RETURNS void LANGUAGE sql SET search_path = public AS $$

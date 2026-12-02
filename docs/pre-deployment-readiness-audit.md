@@ -15,8 +15,8 @@ come from repository documents and the team's session notes, and are marked "per
 > **Update, 2026-11-27:** H1 and H2 are fixed on this branch after the audit (see "Recovery" in
 > `voice-ai-provisioning-workflow.md`). Their entries below describe `4b4e354`. The fixes need no new
 > migration and have not been tried against real Sarvam. Sections 6 to 16 were not re-audited.
-> **Release preparation, 2026-11-27:** there are now three unapplied migrations (`20261204090000`,
-> `20261205090000` before deploying; `20261206090000` after), each with gate scripts (H4 addressed).
+> **Release preparation, 2026-11-27:** there are now three unapplied migrations (`20261208090000`,
+> `20261209090000` before deploying; `20261210090000` after), each with gate scripts (H4 addressed).
 > For releasing, `production-deployment-runbook.md` and `production-migration-checklist.md` replace
 > sections 4 and 12 to 15 below.
 
@@ -31,9 +31,9 @@ provisioning job or an outbound setup can get stuck (H1, H2), and a release proc
 
 Conditions for deploying:
 
-1. Release with an explicit Worker deploy. Do not merge to `main` before migration `20261204090000` is
+1. Release with an explicit Worker deploy. Do not merge to `main` before migration `20261208090000` is
    applied (H3).
-2. Apply `20261204090000` first, with a history row and a lock timeout (H4).
+2. Apply `20261208090000` first, with a history row and a lock timeout (H4).
 3. The read-only pre-checks in section 12 show that no provisioning run will touch a live number (M3).
 4. Do not onboard a real customer until both supervised tests pass (H5).
 
@@ -64,7 +64,7 @@ Commits, oldest first. The first eight are live per notes.
 | `d669dc2` | Checkpoint UX                                                    | no   |
 | `cf0e492` | Mobile layout                                                    | no   |
 | `d75dde8` | Mandatory checkpoint, bridge and sweep hardening                 | no   |
-| `ad32022` | Token scope, `agent_ref`, fair sweep, migration `20261204090000` | no   |
+| `ad32022` | Token scope, `agent_ref`, fair sweep, migration `20261208090000` | no   |
 | `6bebb60` | Closed customers, older versions, superseded attempts            | no   |
 | `4b4e354` | Dual-agent provisioning                                          | no   |
 
@@ -108,11 +108,11 @@ Evidence: `docs/production-security-remediation-plan.md` (2026-11-18, not re-ver
 Workers Builds on `klyro` deploys every push to `main`; Lovable pushes to `main`. Per notes the live
 build is `b60b77f`, which is not on `main`.
 Consequence: today, any push to `main` would replace the live build with one without the provisioning job
-or bridge. Merging this branch would deploy it immediately, before migration `20261204090000`, so bridge
+or bridge. Merging this branch would deploy it immediately, before migration `20261208090000`, so bridge
 token issue and use would fail.
 Smallest fix: check the trigger in the dashboard, hold pushes to `main`, apply the migration, then deploy.
 
-**H4. Migration `20261204090000` has no gate package and a strict order.**
+**H4. Migration `20261208090000` has no gate package and a strict order.**
 Evidence: `scripts/build-gate-outbound-package.mjs` has an entry for `20261203090000` only. The
 migration sets no `lock_timeout` and writes no history row; its rollback removes none.
 Applying it while the old build is live makes old token creation fail (verified on PostgreSQL, section 5).
@@ -192,12 +192,12 @@ Against `main` the branch adds two migrations. Latest applied in production, per
 | Order | Migration                                        | State                                  | Impact on existing data                                                                                                                                                                                                                                            |
 | ----- | ------------------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1     | `20261203090000_voice_provisioning_job.sql`      | **applied** (per notes, gate verified) | Adds 11 columns to `provisioning_runs` (nullable or defaulted), one unique index (one active job per number), one retry index, tables `provisioning_run_events` and `operator_bridge_tokens`. No rewrite of existing values. Unchanged since it was applied.       |
-| 2     | `20261204090000_operator_bridge_token_scope.sql` | **not applied**                        | Adds `organization_id`, `run_id`, `agent_role` to `operator_bridge_tokens`; **revokes every existing unscoped token**; adds a unique index on `provisioning_runs (id, organization_id)`, a composite foreign key (cascade), two checks and a one-live-token index. |
+| 2     | `20261208090000_operator_bridge_token_scope.sql` | **not applied**                        | Adds `organization_id`, `run_id`, `agent_role` to `operator_bridge_tokens`; **revokes every existing unscoped token**; adds a unique index on `provisioning_runs (id, organization_id)`, a composite foreign key (cascade), two checks and a one-live-token index. |
 
 Only migration 2 is to be executed. It touches no agent, number, customer, subscription, booking, wallet
 or call row. The new `provisioning_runs` index cannot fail on data (`id` is already unique). Index builds
 are not concurrent; the table is small, but set a lock timeout. It is re-runnable. Rollback
-(`docs/production-rollback-20261204090000-operator-bridge-token-scope.sql`) revokes all live tokens, then
+(`docs/production-rollback-20261208090000-operator-bridge-token-scope.sql`) revokes all live tokens, then
 drops everything added; the only data lost is token scope. The rollback of migration 1 drops the job
 columns and both tables, refuses while events exist unless told to discard them, and must run after
 rolling back migration 2.
@@ -414,11 +414,11 @@ version. Have the three rollback statements ready (section 14).
 
 ### 12.3 Migration
 
-Only `20261204090000`. Preferred: add it to `scripts/build-gate-outbound-package.mjs` (previous
+Only `20261208090000`. Preferred: add it to `scripts/build-gate-outbound-package.mjs` (previous
 `20261203090000`) and run the generated execute and verify scripts, as for earlier migrations. Do not use
 an unreviewed `supabase db push`. Whatever the method: one transaction, `SET LOCAL lock_timeout = '5s'`,
 insert the history row. Verify: three new columns, three constraints, two new indexes, no live unscoped
-token, `max(version) = 20261204090000`, protected-row fingerprints unchanged. Between this step and the
+token, `max(version) = 20261208090000`, protected-row fingerprints unchanged. Between this step and the
 Worker deploy, bridge token creation fails; do both in one sitting.
 
 ### 12.4 Worker deployment
@@ -495,7 +495,7 @@ Procedure, in this order:
 1. `update operator_bridge_tokens set revoked_at = now() where revoked_at is null;`
 2. `npx wrangler versions deploy 009eea99-0e4d-4ff9-bb36-fe22dda8b6e0@100% --name klyro --yes` (confirm
    the full ID from step 12.1.3 first).
-3. Only if the schema must go back: run the `20261204090000` rollback, delete its history row, verify.
+3. Only if the schema must go back: run the `20261208090000` rollback, delete its history row, verify.
    If left applied, old code cannot create tokens, which is the safe state.
 4. Only if migration 1 must also go: `docs/gate-outbound-rollback-20261203090000.sql` (needs history
    ending at `20261203090000`, and the discard setting if events exist). Not normally needed.
@@ -561,6 +561,6 @@ browser checks of the admin bridge panel and numbers page; a rehearsal of deploy
 1. Release route: direct Worker deploy (recommended) or merge to `main`; and a hold on Lovable pushes.
 2. H2: fixed after this audit. Review the admin-attested confirmation before relying on it.
 3. H1: fixed after this audit.
-4. Approve a gate package for `20261204090000`.
+4. Approve a gate package for `20261208090000`.
 5. Approve the test tenant, spare number and real calls for section 13.
 6. Outbound policy: keep no transfer and no callback; keep outbound booking.

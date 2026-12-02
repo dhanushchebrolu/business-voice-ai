@@ -31,7 +31,7 @@
 -- Apply BEFORE deploying the Worker that calls authorize_outbound_dial (it dials nothing without
 -- it). With the older Worker: editing a do-not-contact lead's status is refused. No existing row
 -- changes (earlier opt-outs are not backfilled). Re-runnable.
--- Rollback: docs/production-rollback-20261205100000-closed-customer-outbound-guards.sql
+-- Rollback: docs/production-rollback-20261209100000-closed-customer-outbound-guards.sql
 
 ALTER TABLE public.call_logs ADD COLUMN IF NOT EXISTS dial_authorized_at timestamptz;
 

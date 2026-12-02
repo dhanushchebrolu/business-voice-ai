@@ -22,19 +22,19 @@ import {
 } from "../../src/lib/onboarding-save.ts";
 
 /**
- * REAL-PostgreSQL coverage for 20261205090000 (save_business_setup) and 20261206090000 (the
+ * REAL-PostgreSQL coverage for 20261209090000 (save_business_setup) and 20261210090000 (the
  * guard against direct duplicates): one atomic, serialized save per customer, as the signed-in
  * member, with production-like grants (no default privileges). Payloads are built by the wizard's
  * own code.
  */
 
 const migrationsDir = dirname(fileURLToPath(import.meta.url));
-const NEW = "20261205090000_business_setup_save.sql";
-const GUARD = "20261206090000_business_setup_guard.sql";
+const NEW = "20261209090000_business_setup_save.sql";
+const GUARD = "20261210090000_business_setup_guard.sql";
 const rollbackOf = (name: string) =>
   join(migrationsDir, "..", "..", "docs", `production-rollback-${name}.sql`);
-const ROLLBACK = rollbackOf("20261205090000-business-setup-save");
-const GUARD_ROLLBACK = rollbackOf("20261206090000-business-setup-guard");
+const ROLLBACK = rollbackOf("20261209090000-business-setup-save");
+const GUARD_ROLLBACK = rollbackOf("20261210090000-business-setup-guard");
 const MIGRATIONS = readdirSync(migrationsDir)
   .filter((f) => /^\d{14}_.*\.sql$/.test(f))
   .sort();
