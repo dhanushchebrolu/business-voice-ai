@@ -6,6 +6,7 @@ import { getOperatorBridgeStatus } from "@/lib/operator-bridge.functions";
 import {
   buildSarvamAgent,
   completeSarvamConnection,
+  getLatestAgentBuilds,
   disconnectSarvamConnection,
   getSarvamConnection,
   startSarvamConnection,
@@ -14,6 +15,12 @@ import { ErrorState, LoadingState, SectionCard, StatusPill } from "@/components/
 import { Button } from "@/components/ui/button";
 
 type BuildResult = Awaited<ReturnType<typeof buildSarvamAgent>>;
+
+const CREDENTIAL_LABEL = {
+  ok: ["live", "credential selected"],
+  missing: ["ready", "no credential yet"],
+  other_secret: ["error", "another credential: change it"],
+} as const;
 
 const STEP_TONE = {
   done: "live",
@@ -42,8 +49,18 @@ export function SarvamAgentBuilderPanel() {
     queryFn: () => orders(),
     refetchInterval: 30_000,
   });
+  const latestBuilds = useServerFn(getLatestAgentBuilds);
+  const inbound = (work.data?.workOrders ?? []).filter((w) => w.agentRole === "inbound");
+  const runIds = inbound.map((w) => w.workOrderId);
+  // What the scheduler last found for each job, so the console step shows without a press.
+  const latest = useQuery({
+    queryKey: ["agent-builds", runIds],
+    queryFn: () => latestBuilds({ data: { runIds } }),
+    enabled: runIds.length > 0,
+    refetchInterval: 30_000,
+  });
   const [busy, setBusy] = useState<string | null>(null);
-  const [results, setResults] = useState<Record<string, BuildResult>>({});
+  const [results, setResults] = useState<Record<string, BuildResult & { at: string }>>({});
 
   // Back from Sarvam's sign-in: the callback put code and state in the fragment.
   useEffect(() => {
@@ -68,7 +85,8 @@ export function SarvamAgentBuilderPanel() {
       const r = await build({
         data: { runId, reason: "Manual retry of the agent build from the Provisioning page" },
       });
-      setResults((x) => ({ ...x, [runId]: r }));
+      setResults((x) => ({ ...x, [runId]: { ...r, at: new Date().toISOString() } }));
+      void queryClient.invalidateQueries({ queryKey: ["agent-builds"] });
       void queryClient.invalidateQueries({ queryKey: ["operator-bridge"] });
       void queryClient.invalidateQueries({ queryKey: ["admin-provisioning-queue"] });
     } catch (e) {
@@ -78,7 +96,6 @@ export function SarvamAgentBuilderPanel() {
     }
   };
 
-  const inbound = (work.data?.workOrders ?? []).filter((w) => w.agentRole === "inbound");
   const c = conn.data;
 
   return (
@@ -134,7 +151,8 @@ export function SarvamAgentBuilderPanel() {
           ) : (
             <ul className="space-y-3">
               {inbound.map((w) => {
-                const r = results[w.workOrderId];
+                const r = results[w.workOrderId] ?? latest.data?.[w.workOrderId];
+                const cs = r?.outcome === "waiting_for_console_credentials" ? r.consoleStep : null;
                 return (
                   <li key={w.workOrderId} className="rounded-md border border-border p-3">
                     <div className="flex flex-wrap items-center gap-2">
@@ -152,11 +170,51 @@ export function SarvamAgentBuilderPanel() {
                         {busy === w.workOrderId
                           ? "Building…"
                           : w.stage === "needs_tool_authentication"
-                            ? "Verify and finish"
+                            ? "Credentials selected: verify now"
                             : "Build agent"}
                       </Button>
                     </div>
-                    {r ? (
+                    {cs ? (
+                      <div
+                        className="mt-2 space-y-2 rounded-md bg-muted/40 p-2"
+                        data-testid="console-step"
+                      >
+                        <p className="font-medium">
+                          One manual step in the Sarvam console (Sarvam allows no other way):
+                        </p>
+                        <ol className="list-decimal space-y-1 pl-5">
+                          <li>
+                            Open agent <code className="text-xs">{cs.agentId}</code>.
+                          </li>
+                          <li>
+                            On each tool below, select the credential{" "}
+                            <code className="text-xs">{cs.credentialName}</code> and save. Do not
+                            commit the agent: ClickAI commits it after checking.
+                          </li>
+                          <li>
+                            Press “Credentials selected: verify now”. ClickAI checks all six tools
+                            and continues this job by itself (it also re-checks every 5 minutes).
+                          </li>
+                        </ol>
+                        <ul
+                          className="grid gap-1 sm:grid-cols-2"
+                          aria-label="Tools needing the credential"
+                        >
+                          {cs.tools.map((t) => (
+                            <li key={t.name} className="flex items-center gap-2">
+                              <code className="text-xs">{t.name}</code>
+                              <StatusPill tone={CREDENTIAL_LABEL[t.credential][0]}>
+                                {CREDENTIAL_LABEL[t.credential][1]}
+                              </StatusPill>
+                            </li>
+                          ))}
+                        </ul>
+                        <p className="text-xs text-muted-foreground">
+                          Last checked {new Date(r!.at).toLocaleString()}.
+                        </p>
+                      </div>
+                    ) : null}
+                    {r && !cs ? (
                       <div className="mt-2 space-y-1" data-testid="build-result">
                         <ol className="space-y-0.5">
                           {r.steps.map((s, i) => (

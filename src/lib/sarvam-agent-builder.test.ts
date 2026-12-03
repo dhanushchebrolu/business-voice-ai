@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { runProvisioningPipeline } from "./provisioning-pipeline.server.ts";
 import { runProvisioning } from "./provisioning-runs.server.ts";
 import { listWorkOrders, type WorkOrderDeps } from "./operator-bridge.server.ts";
-import { buildCustomerAgent } from "./sarvam-agent-builder.server.ts";
+import { buildCustomerAgent, latestAgentBuilds } from "./sarvam-agent-builder.server.ts";
 import {
   SarvamMcpError,
   decryptTokens,
@@ -29,6 +29,7 @@ type World = ReturnType<typeof world>;
 const NOW = new Date("2026-12-03T10:00:00Z");
 const USER = "00000000-0000-0000-0000-0000000000bb";
 const MASTER = "Master-agent";
+const tick = () => new Promise((r) => setTimeout(r, 5));
 
 function waitingWorld() {
   const db = world({ appId: null });
@@ -148,6 +149,40 @@ describe("buildCustomerAgent: the one-button path", () => {
     assert.equal(step.status, "needs_action");
     assert.doesNotMatch(step.detail, /get_business_info|book_appointment/);
     assert.match(step.detail, /record_call_outcome/);
+  });
+
+  test("the console step names the agent, the credential and each tool's state, and is kept for the panel", async () => {
+    const { db, runId, sarvam, build } = await setup();
+    const first = await build();
+    const agentId = sarvam.agents[0]!.app_id;
+    const credentialName = sarvam.secrets[0]!.name;
+    assert.equal(first.consoleStep?.agentId, agentId);
+    assert.equal(first.consoleStep?.credentialName, credentialName);
+    assert.deepEqual(
+      first.consoleStep?.tools.map((t) => t.name).sort(),
+      [...CLICKAI_TOOL_NAMES].sort(),
+    );
+    assert.ok(first.consoleStep!.tools.every((t) => t.credential === "missing"));
+
+    // Five right, one with another customer's secret: still waiting, and that tool is named.
+    sarvam.selectInConsole(agentId, sarvam.secrets[0]!.id);
+    sarvam.selectInConsole(agentId, "someone-elses-secret", ["book_appointment"]);
+    await tick(); // builds minutes apart in production; distinct timestamps here
+    const second = await build();
+    assert.equal(second.outcome, "waiting_for_console_credentials");
+    assert.deepEqual(
+      second.consoleStep!.tools.filter((t) => t.credential !== "ok"),
+      [{ name: "book_appointment", credential: "other_secret" }],
+    );
+    const shown = (await latestAgentBuilds(db.client, [runId]))[runId]!;
+    assert.deepEqual(shown.consoleStep, second.consoleStep, "what the panel shows");
+
+    // Corrected: the same job is verified, committed and registered.
+    sarvam.selectInConsole(agentId, sarvam.secrets[0]!.id, ["book_appointment"]);
+    await tick();
+    const third = await build();
+    assert.equal(third.outcome, "registered");
+    assert.equal((await latestAgentBuilds(db.client, [runId]))[runId]!.outcome, "registered");
   });
 
   test("another customer's secret selected on a tool is not accepted", async () => {

@@ -59,6 +59,14 @@ export interface BuildResult {
   steps: BuildStep[];
   /** What a person has to do next, in plain words; null when nothing. */
   nextAction: string | null;
+  /** The console step Sarvam keeps manual: which agent, which credential, each tool's state. */
+  consoleStep?: ConsoleStep | null;
+}
+
+export interface ConsoleStep {
+  agentId: string;
+  credentialName: string;
+  tools: { name: string; credential: "ok" | "missing" | "other_secret" }[];
 }
 
 interface StoredTool {
@@ -138,11 +146,12 @@ export async function buildCustomerAgent(
   };
   let agentId: string | null = null;
   let version: number | null = null;
+  let consoleStep: ConsoleStep | null = null;
   const finish = async (
     outcome: BuildResult["outcome"],
     nextAction: string | null,
   ): Promise<BuildResult> => {
-    const result = { outcome, agentId, version, steps, nextAction };
+    const result = { outcome, agentId, version, steps, nextAction, consoleStep };
     const { data: run } = await admin
       .from("provisioning_runs")
       .select("organization_id")
@@ -154,7 +163,16 @@ export async function buildCustomerAgent(
         organization_id: run.organization_id,
         step: "creating_agent",
         event: "agent_builder_run",
-        detail: { via: "agent_builder", actor, outcome, agentId, version, steps } as never,
+        detail: {
+          via: "agent_builder",
+          actor,
+          outcome,
+          agentId,
+          version,
+          steps,
+          consoleStep,
+          nextAction,
+        } as never,
         ...(input.now ? { created_at: input.now.toISOString() } : {}),
       });
       if (error) console.error("agent_builder:event_write_failed", error.message);
@@ -467,10 +485,19 @@ export async function buildCustomerAgent(
       );
 
       // Credentials on every tool (selected in the console; Sarvam's MCP cannot attach them).
-      const noAuth = order.tools.filter((spec) => {
-        const t = tools.find((x) => x.name === spec.name);
-        return t?.connector_config?.auth?.token?.secret_id !== secret!.id;
-      });
+      consoleStep = {
+        agentId: agentId!,
+        credentialName: secret!.name,
+        tools: order.tools.map((spec) => {
+          const id = tools.find((x) => x.name === spec.name)?.connector_config?.auth?.token
+            ?.secret_id;
+          return {
+            name: spec.name,
+            credential: id === secret!.id ? "ok" : id ? "other_secret" : "missing",
+          } as const;
+        }),
+      };
+      const noAuth = consoleStep.tools.filter((t) => t.credential !== "ok");
       if (noAuth.length) {
         step(
           "credentials",
@@ -479,7 +506,7 @@ export async function buildCustomerAgent(
         );
         return await finish(
           "waiting_for_console_credentials",
-          `In the Sarvam console open agent ${agentId}; on each of these tools select the credential "${secret!.name}" and save: ${noAuth.map((t) => t.name).join(", ")}. Do not commit. Then press "Build agent" again.`,
+          `In the Sarvam console open agent ${agentId}; on each of these tools select the credential "${secret!.name}" and save: ${noAuth.map((t) => t.name).join(", ")}. Do not commit. Then press "Credentials selected: verify now" (or wait: the scheduler re-checks every few minutes).`,
         );
       }
       step("credentials", "done", `all six tools use ${secret!.name}`);
@@ -658,4 +685,35 @@ export async function autoBuildAgents(
     if (r.outcome === "needs_sarvam_sign_in") break;
   }
   return { candidates: candidates.length, built };
+}
+
+/** The latest builder result per job, as recorded (what the admin panel shows without a press). */
+export async function latestAgentBuilds(
+  admin: Admin,
+  runIds: string[],
+): Promise<Record<string, BuildResult & { at: string }>> {
+  if (!runIds.length) return {};
+  const { data, error } = await admin
+    .from("provisioning_run_events")
+    .select("run_id, created_at, detail")
+    .in("run_id", runIds.slice(0, 100))
+    .eq("event", "agent_builder_run")
+    .order("created_at", { ascending: false })
+    .limit(500);
+  if (error) throw error;
+  const out: Record<string, BuildResult & { at: string }> = {};
+  for (const e of data ?? []) {
+    if (out[e.run_id]) continue;
+    const d = (e.detail ?? {}) as Partial<BuildResult>;
+    out[e.run_id] = {
+      outcome: d.outcome ?? "failed",
+      agentId: d.agentId ?? null,
+      version: d.version ?? null,
+      steps: d.steps ?? [],
+      nextAction: d.nextAction ?? null,
+      consoleStep: d.consoleStep ?? null,
+      at: e.created_at,
+    };
+  }
+  return out;
 }

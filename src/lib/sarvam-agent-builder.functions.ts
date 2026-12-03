@@ -77,6 +77,20 @@ export const disconnectSarvamConnection = createServerFn({ method: "POST" })
     return { connected: false };
   });
 
+export const getLatestAgentBuilds = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { runIds: string[] }) => {
+    if (!Array.isArray(input?.runIds) || input.runIds.some((r) => typeof r !== "string"))
+      throw new Error("runIds must be a list of job ids");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await assertPlatformAdmin(context.supabase, context.userId, "agents.write");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { latestAgentBuilds } = await import("@/lib/sarvam-agent-builder.server");
+    return latestAgentBuilds(supabaseAdmin, data.runIds);
+  });
+
 export const buildSarvamAgent = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { runId: string; reason: string }) => {
