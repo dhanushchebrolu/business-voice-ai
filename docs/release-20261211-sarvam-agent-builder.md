@@ -52,15 +52,51 @@ connection store is not installed / not configured; nothing is built.
 
 None of these is needed for this release. Unset, the code behaves exactly as before.
 
-| Worker variable                                     | Turns on                                                                                                              | Unset                             |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `SARVAM_SHARED_CONNECTION_ID`                       | A paid customer's job registers the platform's shared Sarvam connection by itself                                     | An admin registers the connection |
-| `PROVISIONING_NUMBER_MODE` = `pool`                 | A free Sarvam number from the pool is assigned by itself                                                              | An admin assigns the number       |
-| `PROVISIONING_NUMBER_MODE` = `purchase`             | As `pool`; an empty pool buys one Vobiz number for a setup-fee customer (**spends money**, at most once per customer) | No purchase                       |
-| `RESEND_API_KEY` + `EMAIL_FROM` (secret + variable) | The "your AI receptionist is live" email to the workspace owners, with the in-app notice                              | In-app notice only                |
+| Worker variable                                     | Turns on                                                                                                                                                                   | Unset                             |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `SARVAM_SHARED_CONNECTION_ID`                       | A paid customer's job registers the platform's shared Sarvam connection by itself                                                                                          | An admin registers the connection |
+| `PROVISIONING_NUMBER_MODE` = `pool`                 | A free Sarvam number from the pool is assigned by itself                                                                                                                   | An admin assigns the number       |
+| `PROVISIONING_NUMBER_MODE` = `purchase`             | **Do not set** until a real Vobiz purchase has been verified by hand (owner decision 2026-12-03). Would buy one Vobiz number per setup-fee customer when the pool is empty | No purchase                       |
+| `RESEND_API_KEY` + `EMAIL_FROM` (secret + variable) | The "your AI receptionist is live" email to the workspace owners, with the in-app notice                                                                                   | In-app notice only                |
 
 Number confirmation runs whenever Sarvam is connected. It checks the number with Sarvam and
 onboards it on the connection only if the provider account already holds it.
+
+## The one per-customer manual step: Sarvam tool credentials
+
+Owner decision (2026-12-03): ship with this step manual; do not wait for Sarvam's allow-list. Never
+put a credential in a plain header or any tool field instead (see
+`docs/sarvam-tool-credential-options.md`).
+
+When the builder reaches `waiting_for_console_credentials`, Admin → Provisioning → "Sarvam agent
+builder" shows, for that customer, without pressing anything:
+
+- the Sarvam agent id to open and the credential name to select (`clickai-<agent name>`);
+- the six tools, each marked "credential selected", "no credential yet", or "another credential:
+  change it";
+- when ClickAI last checked.
+
+The person selects the credential on each tool and saves (no commit), then presses
+**"Credentials selected: verify now"**, or waits: the scheduler re-checks every 5 minutes. Only when
+all six tools carry this customer's own secret does ClickAI commit the agent, verify the committed
+version, register it, and continue the same provisioning job (deploy, verify, activate, notify).
+
+## Approvals, in order (each one separately)
+
+| #             | Approval                                                                                                                       | Effect                                                                             | Undo                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ------------------- |
+| A1            | Release commit = the pushed head of `feature/provisioning-phase4-master-agent` (preflight `Release commit accepted`, CI green) | Fixes what is deployed                                                             | —                   |
+| A2            | Backup (runbook R4)                                                                                                            | Restore point                                                                      | —                   |
+| A3            | Apply migration 20261211090000 through its gate (`APPLY 20261211090000`), then verify (`all_pass`)                             | Two empty service-role tables                                                      | Rollback gate       |
+| A4            | Upload `<NEW>`, then add `SARVAM_MCP_TOKEN_KEY` to it (step 5) → `<NEW2>`                                                      | Nothing live yet                                                                   | Delete the version  |
+| A5            | Deploy `<NEW2>` at 100%                                                                                                        | Payment-started provisioning, scheduled builder, number confirmation, owner notice | Runbook S1, then S0 |
+| A6            | An admin presses "Connect Sarvam" and approves in Sarvam                                                                       | The scheduler can build agents                                                     | "Disconnect"        |
+| A7 (optional) | `SARVAM_SHARED_CONNECTION_ID` = `849ed3bb-19-78b32c04-9245`                                                                    | Connections registered by themselves                                               | Remove the variable |
+| A8 (optional) | `PROVISIONING_NUMBER_MODE` = `pool`, after free Sarvam numbers are in the pool                                                 | Numbers assigned by themselves                                                     | Set `off`           |
+| A9 (optional) | `RESEND_API_KEY` (secret) + `EMAIL_FROM` on a domain verified in Resend                                                        | Owner email when live                                                              | Remove them         |
+| A10           | First real customer: approve that customer's provisioning, then do the console credential step                                 | First live customer                                                                | Per customer        |
+
+Each variable or secret change makes a new Worker version that is deployed the same way as A4–A5.
 
 ## Rollback
 
