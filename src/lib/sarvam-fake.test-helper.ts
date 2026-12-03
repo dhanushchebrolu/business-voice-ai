@@ -1,3 +1,5 @@
+import { OUTBOUND_AGENT_TOOLS } from "./agent-roles.ts";
+import { CONTEXT_VARIABLES } from "./sarvam-agent-tools-spec.ts";
 import { SarvamMcpError, type SarvamMcp } from "./sarvam-mcp.server.ts";
 
 /** In-memory Sarvam Voice Agents MCP (agents, tools, secrets, commits) for tests. No network. */
@@ -17,6 +19,7 @@ interface FakeAgent {
   prompt: string;
   tools: FakeTool[];
   versions: { app_version: number; tools: FakeTool[] }[];
+  variables: Record<string, Record<string, unknown>>;
 }
 
 /** Just enough of Sarvam's MCP tools for the builder; `calls` records every write. */
@@ -32,6 +35,10 @@ export function fakeSarvam() {
     return a;
   };
   const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+  /** The master's committed variables (Master-agent): what every clone starts with. */
+  const masterVariables = Object.fromEntries(
+    [...CONTEXT_VARIABLES, "call_summary"].map((n) => [n, { name: n, value: "", description: n }]),
+  ) as Record<string, Record<string, unknown>>;
   const mcp: SarvamMcp = {
     async call(tool, args) {
       calls.push({ tool, args: copy(args) });
@@ -60,6 +67,7 @@ export function fakeSarvam() {
             prompt: "MASTER &amp; PROMPT",
             tools: [],
             versions: [],
+            variables: copy(masterVariables),
           };
           agents.push(a);
           return { app_id: a.app_id, changed: [] };
@@ -67,7 +75,36 @@ export function fakeSarvam() {
         const a = agent(args["agent_id"]);
         if (args["config"])
           a.config = { ...a.config, ...copy(args["config"] as Record<string, unknown>) };
+        const vars = ((
+          args["config"] as { llm_config?: { agent_config?: { agent_variables?: unknown } } }
+        )?.llm_config?.agent_config?.agent_variables ?? {}) as Record<
+          string,
+          Record<string, unknown> | null
+        >;
+        for (const [k, v] of Object.entries(vars))
+          if (v === null) delete a.variables[k];
+          else a.variables[k] = copy(v);
         const edits = args["prompt_edits"] as { old_text: string; new_text: string }[] | undefined;
+        const next = edits ? edits[0]!.new_text : (args["prompt_append"] as string | undefined);
+        // Like Sarvam (seen live 2026-12-03): a prompt naming a tool the agent lacks is refused,
+        // and so is one naming a tool its state does not list (a tool switched off).
+        const missing = next
+          ? OUTBOUND_AGENT_TOOLS.filter(
+              (t) => next.includes(t) && !a.tools.some((x: { name: string }) => x.name === t),
+            )
+          : [];
+        if (missing.length)
+          throw new SarvamMcpError(`tool_not_found — Tool '${missing[0]}' not found`, 400);
+        const off = next
+          ? a.tools.filter(
+              (t: { name: string; enabled: boolean }) => !t.enabled && next.includes(t.name),
+            )
+          : [];
+        if (off.length)
+          throw new SarvamMcpError(
+            `state 'start' calls ${off[0]!.name}, but the state does not list that tool`,
+            400,
+          );
         if (edits) {
           if (edits[0]!.old_text !== a.prompt) throw new SarvamMcpError("no match", 400);
           a.prompt = edits[0]!.new_text;
@@ -78,6 +115,15 @@ export function fakeSarvam() {
       if (tool === "configure_app_tool") {
         const a = agent(args["agent_id"]);
         const cfg = copy(args["connector_config"] as Record<string, unknown>);
+        // Like Sarvam (seen live 2026-12-03): binding a variable the agent lacks is refused.
+        const unbound = ((cfg["save_to_variables"] ?? []) as { variable_name: string }[])
+          .map((v) => v.variable_name)
+          .filter((v) => !(v in a.variables));
+        if (unbound.length)
+          throw new SarvamMcpError(
+            `The tool binds agent variables this agent does not have: ${unbound.join(", ")}`,
+            400,
+          );
         if ("auth" in cfg)
           throw new SarvamMcpError(
             "a secret may only be attached to an allow-listed url",
@@ -106,11 +152,14 @@ export function fakeSarvam() {
           return {
             items: agents.map((a) => ({ app_id: a.app_id, app_name: a.app_name, app_version: 1 })),
           };
+        // The master is read only (its committed variables).
+        if (op === "get" && args["id"] === "Master-agent")
+          return { id: "Master-agent", variables: copy(masterVariables) };
         const a = agent(args["id"]);
         if (op === "set_tools") {
           for (const t of a.tools) {
-            if ((p["enable"] as string[]).includes(t.name)) t.enabled = true;
-            if ((p["disable"] as string[]).includes(t.name)) t.enabled = false;
+            if (((p["enable"] as string[]) ?? []).includes(t.name)) t.enabled = true;
+            if (((p["disable"] as string[]) ?? []).includes(t.name)) t.enabled = false;
           }
           return { ok: true };
         }
@@ -128,12 +177,32 @@ export function fakeSarvam() {
             throw new SarvamMcpError("no version", 404, false, "not_found");
           return {
             id: a.app_id,
+            ...(inc.includes("variables") ? { variables: copy(a.variables) } : {}),
             ...(inc.includes("tools")
               ? {
+                  // Like Sarvam: the per-tool flag stays true; on/off is the state's list.
                   tools: [
-                    ...copy(v ? v.tools : a.tools),
+                    ...copy(v ? v.tools : a.tools).map((t: object) => ({ ...t, enabled: true })),
                     { id: "core:end_interaction", name: "end_interaction", tool_kind: "core" },
                   ],
+                }
+              : {}),
+            ...(inc.includes("config")
+              ? {
+                  config: {
+                    llm_config: {
+                      agent_config: {
+                        initial_state_name: "start",
+                        states: {
+                          start: {
+                            tool_names: a.tools
+                              .filter((t: { enabled: boolean }) => t.enabled)
+                              .map((t: { name: string }) => t.name),
+                          },
+                        },
+                      },
+                    },
+                  },
                 }
               : {}),
             ...(inc.includes("prompt_text")

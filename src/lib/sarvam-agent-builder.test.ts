@@ -204,11 +204,34 @@ describe("buildCustomerAgent: the one-button path", () => {
         prompt: "",
         tools: [],
         versions: [],
+        variables: {},
       });
     const r = await build();
     assert.equal(r.outcome, "failed");
     assert.match(r.nextAction!, /Keep one Sarvam agent/);
     assert.equal(writes(sarvam, "configure_app_tool").length, 0);
+  });
+
+  test("an agent without the master's variables gets them before its tools (Sarvam refuses otherwise)", async () => {
+    const { sarvam, build, runId, db } = await setup();
+    const name = (await listWorkOrders(db.client)).find((w) => w.workOrderId === runId)!.agentName;
+    sarvam.agents.push({
+      app_id: "Hand-made",
+      app_name: name,
+      clonedFrom: null,
+      config: {},
+      prompt: "",
+      tools: [],
+      versions: [],
+      variables: {},
+    });
+    const r = await build();
+    assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
+    assert.equal(r.steps.find((s) => s.key === "variables")?.status, "done");
+    assert.ok("business_name" in sarvam.agents[0]!.variables);
+    assert.equal(sarvam.agents[0]!.tools.length, 6);
+    const again = await build();
+    assert.equal(again.steps.find((s) => s.key === "variables")?.status, "skipped");
   });
 
   test("Sarvam sign-in expired: needs_sarvam_sign_in, nothing else attempted", async () => {
@@ -219,6 +242,29 @@ describe("buildCustomerAgent: the one-button path", () => {
     const r = await build();
     assert.equal(r.outcome, "needs_sarvam_sign_in");
     assert.equal(sarvam.agents.length, 0);
+  });
+
+  test("set_tools that does not reach the state is sent again before the prompt", async () => {
+    // Live run 2026-12-03: set_tools answered, the state still lacked two tools, and Sarvam then
+    // refused the prompt that names them.
+    const { db, d, runId, sarvam } = await setup();
+    let dropped = 0;
+    const flaky = {
+      ...sarvam.mcp,
+      call: async (tool: string, args: Record<string, unknown>) =>
+        args["operation"] === "set_tools" && dropped++ === 0
+          ? { enabled: [], disabled: [], changed: [] }
+          : sarvam.mcp.call(tool, args),
+    } as typeof sarvam.mcp;
+    const r = await buildCustomerAgent(db.client, {
+      runId,
+      actor: USER,
+      mcp: flaky,
+      deps: d,
+      bridgeAuth: async () => operatorAuth(db, runId),
+    });
+    assert.notEqual(r.outcome, "failed", JSON.stringify(r.steps));
+    assert.equal(dropped, 2, "sent once more");
   });
 
   test("the cloned prompt is replaced when the work order says so (entities decoded before comparing)", async () => {

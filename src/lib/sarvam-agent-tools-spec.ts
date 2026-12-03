@@ -64,7 +64,7 @@ const REQUIRE_SERVICE = {
   vtype: "Boolean",
 } as const;
 
-const CONTEXT_VARIABLES = [
+export const CONTEXT_VARIABLES = [
   "context_status",
   "missing",
   "guidance",

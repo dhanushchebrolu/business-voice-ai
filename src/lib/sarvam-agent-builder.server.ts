@@ -288,6 +288,113 @@ export async function buildCustomerAgent(
       step("voice_language", "done", "voice and languages applied");
     } else step("voice_language", "skipped", "no saved voice and languages (master's kept)");
 
+    // Variables the tools save into: a clone has the master's; any the agent lacks (a drifted or
+    // hand-made agent) are copied from the master's committed version, read only. Sarvam refuses
+    // a tool that binds a missing variable (found in the live run 2026-12-03).
+    type Vars = { variables?: Record<string, Record<string, unknown>> };
+    const masterVars =
+      (
+        (await mcp.call("agents", {
+          operation: "get",
+          id: master,
+          params: { app_version: order.master.version, include: ["variables"] },
+        })) as Vars
+      ).variables ?? {};
+    const ownVars =
+      (
+        (await mcp.call("agents", {
+          operation: "get",
+          id: agentId,
+          params: { include: ["variables"] },
+        })) as Vars
+      ).variables ?? {};
+    const lacking = Object.keys(masterVars).filter((k) => !(k in ownVars));
+    if (lacking.length) {
+      const entries = Object.fromEntries(
+        lacking.map((k) => [
+          k,
+          Object.fromEntries(Object.entries(masterVars[k]!).filter(([, v]) => v !== null)),
+        ]),
+      );
+      await mcp.call("configure_agent", {
+        agent_id: agentId,
+        config: { llm_config: { agent_config: { agent_variables: entries } } },
+      });
+      step("variables", "done", `added ${lacking.length} variable(s) from the master`);
+    } else step("variables", "skipped", "all of the master's variables present");
+
+    // Tools before the prompt: Sarvam refuses a prompt naming a tool the agent lacks
+    // (tool_not_found, found in the live run 2026-12-03).
+    const readTools = async (appVersion?: number) =>
+      (
+        (
+          (await mcp.call("agents", {
+            operation: "get",
+            id: agentId,
+            params: { include: ["tools"], ...(appVersion ? { app_version: appVersion } : {}) },
+          })) as { tools?: StoredTool[] }
+        ).tools ?? []
+      ).filter((t) => t.tool_kind !== "core");
+    let tools = await readTools();
+    const changed: string[] = [];
+    for (const spec of order.tools) {
+      const existing = tools.find((t) => t.name === spec.name);
+      if (existing && !toolDiffers(existing, spec, order.agentRef)) continue;
+      await mcp.call("configure_app_tool", {
+        agent_id: agentId,
+        tool_type: spec.toolType,
+        name: spec.name,
+        description: spec.description,
+        connector_config: spec.connectorConfig,
+        ...(existing ? { tool_id: existing.id } : {}),
+      });
+      changed.push(`${existing ? "updated" : "created"} ${spec.name}`);
+    }
+    const enable = order.tools.filter((t) => t.enabled).map((t) => t.name);
+    const disable = order.tools.filter((t) => !t.enabled).map((t) => t.name);
+    const stateTools = async () => {
+      const c = (await mcp.call("agents", {
+        operation: "get",
+        id: agentId,
+        params: { include: ["config"] },
+      })) as {
+        config?: {
+          llm_config?: {
+            agent_config?: {
+              initial_state_name?: string;
+              states?: Record<string, { tool_names?: string[] }>;
+            };
+          };
+        };
+      };
+      const ac = c.config?.llm_config?.agent_config;
+      return ac?.states?.[ac.initial_state_name ?? "start"]?.tool_names ?? [];
+    };
+    await mcp.call("agents", { operation: "set_tools", id: agentId, params: { enable, disable } });
+    // The live run saw set_tools answer while the state still lacked a tool: read the state
+    // back and send the missing ones once more before the prompt depends on them.
+    let listed = await stateTools();
+    let missing = enable.filter((n) => !listed.includes(n));
+    if (missing.length) {
+      await mcp.call("agents", {
+        operation: "set_tools",
+        id: agentId,
+        params: { enable: missing },
+      });
+      listed = await stateTools();
+      missing = enable.filter((n) => !listed.includes(n));
+      if (missing.length)
+        return finish(
+          "failed",
+          `Sarvam did not put ${missing.join(", ")} on the agent's state. Turn them on in the Sarvam console, then build again.`,
+        );
+    }
+    step(
+      "tools",
+      changed.length ? "done" : "skipped",
+      changed.length ? changed.join(", ") : "all six present and correct",
+    );
+
     // Prompt.
     if (order.clone.prompt.action === "replace_prompt") {
       const got = (await mcp.call("agents", {
@@ -318,46 +425,16 @@ export async function buildCustomerAgent(
       }
     } else step("prompt", "skipped", "the master's committed prompt is this customer's");
 
-    // Tools.
-    const readTools = async (appVersion?: number) =>
-      (
-        (
-          (await mcp.call("agents", {
-            operation: "get",
-            id: agentId,
-            params: { include: ["tools"], ...(appVersion ? { app_version: appVersion } : {}) },
-          })) as { tools?: StoredTool[] }
-        ).tools ?? []
-      ).filter((t) => t.tool_kind !== "core");
-    let tools = await readTools();
-    const changed: string[] = [];
-    for (const spec of order.tools) {
-      const existing = tools.find((t) => t.name === spec.name);
-      if (existing && !toolDiffers(existing, spec, order.agentRef)) continue;
-      await mcp.call("configure_app_tool", {
-        agent_id: agentId,
-        tool_type: spec.toolType,
-        name: spec.name,
-        description: spec.description,
-        connector_config: spec.connectorConfig,
-        ...(existing ? { tool_id: existing.id } : {}),
-      });
-      changed.push(`${existing ? "updated" : "created"} ${spec.name}`);
-    }
-    const enable = order.tools.filter((t) => t.enabled).map((t) => t.name);
-    const disable = order.tools.filter((t) => !t.enabled).map((t) => t.name);
-    await mcp.call("agents", { operation: "set_tools", id: agentId, params: { enable, disable } });
-    step(
-      "tools",
-      changed.length ? "done" : "skipped",
-      changed.length ? changed.join(", ") : "all six present and correct",
-    );
-
     // Read back the draft.
+    // On or off is the state's tool list: Sarvam's per-tool "enabled" stays true after
+    // set_tools turns a tool off (seen live 2026-12-03).
     tools = await readTools();
+    listed = await stateTools();
     const wrong = order.tools.filter((spec) => {
       const t = tools.find((x) => x.name === spec.name);
-      return !t || toolDiffers(t, spec, order.agentRef) || (t.enabled ?? true) !== spec.enabled;
+      return (
+        !t || toolDiffers(t, spec, order.agentRef) || listed.includes(spec.name) !== spec.enabled
+      );
     });
     if (wrong.length) {
       step(
