@@ -276,7 +276,35 @@ export interface WorkOrderDeps {
   masterAgentVersion: number;
   /** Continues the customer's provisioning job after an agent is registered. */
   resume: (organizationId: string, actor: string) => Promise<unknown>;
+  /**
+   * Sarvam's own status of an agent version. A version is registered only when Sarvam lists it
+   * as committed: live 2026-12-03 a commit's answer named the new draft. Omitted only in tests.
+   */
+  versionStatus?: (appId: string, version: number) => Promise<SarvamVersionStatus>;
   now?: () => Date;
+}
+
+export type SarvamVersionStatus = "committed" | "draft" | "missing" | "unknown";
+
+/** Reads an agent's version list from Sarvam (MCP) and reports one version's status. */
+export async function sarvamVersionStatus(
+  mcp: { call: (tool: string, args: Record<string, unknown>) => Promise<unknown> },
+  appId: string,
+  version: number,
+): Promise<SarvamVersionStatus> {
+  try {
+    const r = (await mcp.call("agents", {
+      operation: "get",
+      id: appId,
+      params: { include: ["versions"] },
+    })) as { versions?: { app_version?: unknown; status?: unknown }[] };
+    if (!Array.isArray(r?.versions)) return "unknown";
+    const v = r.versions.find((x) => Number(x?.app_version) === version);
+    if (!v) return "missing";
+    return v.status === "committed" ? "committed" : v.status === "draft" ? "draft" : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 export async function defaultWorkOrderDeps(): Promise<WorkOrderDeps> {
@@ -291,6 +319,11 @@ export async function defaultWorkOrderDeps(): Promise<WorkOrderDeps> {
     masterAgentAppId: registration.masterAgentAppId(),
     outboundMasterAgentAppId: registration.outboundMasterAgentAppId(),
     masterAgentVersion: registration.masterAgentVersion(),
+    versionStatus: async (appId, version) => {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const sarvam = await (await import("./sarvam-mcp.server.ts")).connectedSarvam(supabaseAdmin);
+      return sarvam ? sarvamVersionStatus(sarvam.mcp, appId, version) : "unknown";
+    },
     resume: async (organizationId, actor) => {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
       return runProvisioning(supabaseAdmin, {
@@ -937,6 +970,19 @@ export async function submitAgentResult(
       "conflict",
       "Report the agent's tools first (report_tools_created) for this agent, then select the credentials in the Sarvam console, commit, and submit.",
     );
+  // Sarvam must list this exact version as committed: never a draft, never unconfirmed.
+  if (deps.versionStatus) {
+    const status = await deps.versionStatus(input.appId, input.version);
+    if (status !== "committed")
+      throw new BridgeError(
+        "conflict",
+        status === "draft"
+          ? `Version ${input.version} of ${input.appId} is Sarvam's editable draft, not a committed version. Submit the version Sarvam lists as committed.`
+          : status === "missing"
+            ? `Sarvam lists no version ${input.version} of ${input.appId}. Submit the version Sarvam lists as committed.`
+            : `Could not confirm with Sarvam that version ${input.version} of ${input.appId} is committed; nothing was registered. Try again.`,
+      );
+  }
   // Evidence from the committed version's read-back: a credential on every one of its tools.
   const evidence = Array.isArray(input.toolAuth)
     ? (input.toolAuth as { name?: unknown; authType?: unknown; agentRef?: unknown }[])

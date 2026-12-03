@@ -235,13 +235,53 @@ describe("refusals that change nothing", () => {
     assert.equal(agent(db)["sarvam_app_id"], "Live-app");
   });
 
-  test("a paused live deployment is not touched: reported, existing verification kept", async () => {
+  test("a deployment a person paused is moved while paused, verified and recorded; never resumed", async () => {
     const db = world();
-    const { deps, state } = sarvam({ view: { status: "paused" } });
+    const { deps, state } = sarvam();
+    state.status = "paused";
     const r = await remap(db, deps, 6);
-    assert.equal(r.outcome, "rolled_back");
-    assert.match(r.detail, /status is paused/);
+    assert.equal(r.outcome, "verified", r.detail);
+    assert.match(r.detail, /did not resume/);
+    assert.deepEqual(state.patches, [6]);
+    assert.equal(state.status, "paused", "ClickAI never resumes what a person paused");
+    assert.equal(agent(db)["sarvam_app_version"], 6);
+    assert.equal(number(db)["verified_sarvam_app_version"], 6);
+  });
+
+  test("already moved in Sarvam while paused (live 2026-12-03: draft v2 -> committed v1): recorded with no Sarvam write", async () => {
+    const db = world();
+    const { deps, state } = sarvam();
+    state.status = "paused";
+    state.version = 4;
+    const r = await remap(db, deps, 4);
+    assert.equal(r.outcome, "verified", r.detail);
     assert.deepEqual(state.patches, []);
+    assert.equal(state.status, "paused");
+    assert.equal(agent(db)["sarvam_app_version"], 4);
+    assert.equal(number(db)["verified_sarvam_app_version"], 4);
+  });
+
+  test("paused, the move lands elsewhere: back on the verified version, still paused, verification kept", async () => {
+    const db = world();
+    const { deps, state } = sarvam({ patchLandsOn: 7 });
+    state.status = "paused";
+    const r = await remap(db, deps, 6);
+    assert.equal(r.outcome, "rolled_back", r.detail);
+    assert.deepEqual(state.patches, [6, 5]);
+    assert.equal(state.status, "paused");
+    assert.equal(agent(db)["sarvam_app_version"], 5);
+    assert.equal(number(db)["verified_sarvam_app_version"], 5);
+  });
+
+  test("paused on a version ClickAI never verified, and asked for another: verification cleared, nothing moved", async () => {
+    const db = world();
+    const { deps, state } = sarvam();
+    state.status = "paused";
+    state.version = 3;
+    const r = await remap(db, deps, 6);
+    assert.equal(r.outcome, "blocked", r.detail);
+    assert.deepEqual(state.patches, []);
+    assert.equal(number(db)["verified_deployment_id"], null);
   });
 
   test("the deployment no longer matches the saved mapping (other agent): verification cleared, nothing moved", async () => {

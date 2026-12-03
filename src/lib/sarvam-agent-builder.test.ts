@@ -2,7 +2,11 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { runProvisioningPipeline } from "./provisioning-pipeline.server.ts";
 import { runProvisioning } from "./provisioning-runs.server.ts";
-import { listWorkOrders, type WorkOrderDeps } from "./operator-bridge.server.ts";
+import {
+  listWorkOrders,
+  sarvamVersionStatus,
+  type WorkOrderDeps,
+} from "./operator-bridge.server.ts";
 import {
   SET_TOOLS_RETRIES,
   buildCustomerAgent,
@@ -73,6 +77,8 @@ async function setup() {
   const d = bridgeDeps(db);
   const runId = (await listWorkOrders(db.client))[0]!.workOrderId;
   const sarvam = fakeSarvam();
+  // Registration asks Sarvam (here the fake) whether the version is committed, as in production.
+  d.versionStatus = (appId, version) => sarvamVersionStatus(sarvam.mcp, appId, version);
   const build = () =>
     buildCustomerAgent(db.client, {
       runId,

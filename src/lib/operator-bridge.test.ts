@@ -8,6 +8,7 @@ import {
   issueBridgeToken,
   listWorkOrders,
   revokeBridgeTokens,
+  sarvamVersionStatus,
   type BridgeAuth,
   type WorkOrderDeps,
 } from "./operator-bridge.server.ts";
@@ -308,6 +309,73 @@ describe("submitting the built agent", () => {
     assert.doesNotMatch(
       JSON.stringify(db.tables["provisioning_run_events"]),
       /"token":"cbr_abcd".*secret/,
+    );
+  });
+
+  test("new customer: only a version Sarvam lists as committed is registered, deployed and verified", async () => {
+    const { db, d, id, fp } = await setup();
+    const asked: string[] = [];
+    d.versionStatus = async (appId, version) => {
+      asked.push(`${appId}@${version}`);
+      return version === 3 ? "committed" : "draft";
+    };
+    const r = await call(db, d, "submit_agent_result", {
+      workOrderId: id,
+      agentId: "Built-agent-1",
+      version: 3,
+      fingerprint: fp,
+    });
+    assert.equal(r.isError, false, JSON.stringify(r.body));
+    assert.deepEqual(asked, ["Built-agent-1@3"]);
+    assert.equal(db.tables["agent_configs"]![0]!["sarvam_app_version"], 3);
+    assert.equal(num(db, "num_new")["verified_sarvam_app_version"], 3);
+  });
+
+  for (const [status, message] of [
+    ["draft", /editable draft/],
+    ["missing", /lists no version/],
+    ["unknown", /Could not confirm/],
+  ] as const)
+    test(`a version Sarvam reports as ${status} is refused: nothing registered, nothing deployed`, async () => {
+      const { db, d, id, fp } = await setup();
+      d.versionStatus = async () => status;
+      const r = await call(db, d, "submit_agent_result", {
+        workOrderId: id,
+        agentId: "Built-agent-1",
+        version: 2,
+        fingerprint: fp,
+      });
+      assert.equal(r.body.error, "conflict");
+      assert.match(r.body.message ?? JSON.stringify(r.body), message);
+      assert.equal(db.tables["agent_configs"]![0]!["sarvam_app_id"], null);
+      assert.notEqual(num(db, "num_new")["status"], "active");
+    });
+
+  test("sarvamVersionStatus reads Sarvam's list: committed, draft, missing, and unknown on a failed or malformed read", async () => {
+    const list = {
+      versions: [
+        { app_version: 1, status: "committed" },
+        { app_version: 2, status: "draft" },
+      ],
+    };
+    const mcp = (answer: unknown) => ({
+      call: async () => {
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    });
+    assert.equal(await sarvamVersionStatus(mcp(list), "A", 1), "committed");
+    assert.equal(await sarvamVersionStatus(mcp(list), "A", 2), "draft");
+    assert.equal(await sarvamVersionStatus(mcp(list), "A", 3), "missing");
+    assert.equal(await sarvamVersionStatus(mcp(new Error("timeout")), "A", 1), "unknown");
+    assert.equal(await sarvamVersionStatus(mcp({}), "A", 1), "unknown");
+    assert.equal(
+      await sarvamVersionStatus(
+        mcp({ versions: [{ app_version: 1, status: "archived" }] }),
+        "A",
+        1,
+      ),
+      "unknown",
     );
   });
 

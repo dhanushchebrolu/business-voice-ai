@@ -1034,9 +1034,13 @@ describe("6. defects reproduced by the final safety audit", () => {
       await byAdmin(db, "pause");
       sarvam.writes.length = 0;
       assert.equal(marker(db), null);
-      await move(db, 2);
+      const result = await move(db, 2);
+      // Moved and verified while paused (the line a person paused stays paused): the one write
+      // is the version edit, never a resume.
+      assert.equal(result.outcome, "verified", result.detail);
       assert.equal(hosted().status, "paused");
-      assert.deepEqual(sarvam.writes, []);
+      assert.deepEqual(sarvam.writes, ["PATCH dep-live"]);
+      assert.equal(number(db)["verified_sarvam_app_version"], 2);
     });
 
     test("if the recovery cannot be recorded, nothing is paused", async () => {

@@ -408,6 +408,81 @@ async function remapUnderLock(
       masterAgentAppId: deps.masterAgentAppId,
       verifiedWithSarvam: true,
     });
+  // Paused by a person (no recovery of ClickAI's own owed): it STAYS paused. Verified as paused,
+  // moved while paused if asked (Sarvam edits a paused deployment's version), then recorded.
+  if (before.status === "paused" && !owed) {
+    const pausedChecks = (d: DeploymentView, version: number) =>
+      deploymentVerificationChecks(
+        d,
+        {
+          deploymentId: number.deploymentId,
+          appId,
+          appVersion: version,
+          e164: number.e164,
+          organizationId: input.organizationId,
+          wantActive: false,
+        },
+        mapped,
+      );
+    let now: DeploymentView | null = before;
+    if (before.appVersion !== newVersion) {
+      const onOld = pausedChecks(before, oldVersion);
+      if (onOld.some((c) => !c.ok)) {
+        if (!isIdentityFailure(onOld))
+          return {
+            outcome: "rolled_back",
+            detail: `Not verified: ${failed(onOld)}. Nothing was changed; the existing verification is kept.`,
+            checks: onOld,
+          };
+        await clearVerified();
+        return {
+          outcome: "blocked",
+          detail: `Deployment ${number.deploymentId} no longer matches this customer's mapping (${failed(onOld)}). Business data is blocked until it is fixed by hand and re-verified.`,
+          checks: onOld,
+        };
+      }
+      try {
+        await lock.confirm();
+        await setVersion(newVersion);
+      } catch {
+        // The read after it decides.
+      }
+      now = await read();
+    }
+    const checks = now ? pausedChecks(now, newVersion) : [];
+    if (now && checks.every((c) => c.ok)) {
+      if (newVersion !== oldVersion) await saveMapping();
+      await saveVerified(newVersion);
+      return {
+        outcome: "verified",
+        detail: `${number.e164} is on ${appId} v${newVersion}, verified with Sarvam while ${now.status}; ClickAI did not resume it. Use "Resume deployment" when it should answer.`,
+        checks,
+      };
+    }
+    // Not verified: back to the verified version, still paused.
+    if (now?.appVersion !== oldVersion) {
+      try {
+        await lock.confirm();
+        await setVersion(oldVersion);
+      } catch {
+        // Confirmed (or not) by the read after it.
+      }
+    }
+    const back = await read();
+    const backChecks = back ? pausedChecks(back, oldVersion) : [];
+    if (back && backChecks.every((c) => c.ok))
+      return {
+        outcome: "rolled_back",
+        detail: `Not verified on v${newVersion}: ${failed(checks) || "deployment unreadable"}. It is back on v${oldVersion}, still paused; the existing verification is kept.`,
+        checks,
+      };
+    await clearVerified();
+    return {
+      outcome: "blocked",
+      detail: `Deployment ${number.deploymentId} could not be confirmed on v${newVersion} or back on v${oldVersion}. Business data is blocked until it is fixed by hand and re-verified.`,
+      checks: backChecks.length ? backChecks : checks,
+    };
+  }
   // An earlier attempt may have moved Sarvam and stopped before saving: finish it.
   const alreadyMoved = checksFor(before, newVersion);
   if (newVersion !== oldVersion && alreadyMoved.every((c) => c.ok)) {
