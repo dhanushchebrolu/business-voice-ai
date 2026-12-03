@@ -15,12 +15,9 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** Latest migration in production before this release. */
-export const APPLIED = "20261207090000";
+export const APPLIED = "20261210090000";
 const NAMES = {
-  20261208090000: "operator_bridge_token_scope",
-  20261209090000: "business_setup_save",
-  20261209100000: "closed_customer_outbound_guards",
-  20261210090000: "business_setup_guard",
+  20261211090000: "sarvam_mcp_connection",
 };
 /** The release's migrations, in the order they are applied. */
 export const PENDING = Object.keys(NAMES).sort();
@@ -29,7 +26,8 @@ export const SYSTEM_ID = "7678069749886157684";
 export const EXPECTED_SQL = "scripts/ops/release-sql.json";
 const GENERATOR = "scripts/build-gate-outbound-package.mjs";
 const KINDS = ["execute", "verify", "rollback"];
-const AFTER_DEPLOY = { 20261210090000: " AFTER THE NEW WORKER SERVES ALL TRAFFIC" };
+// The store can be applied before the deploy: the running code never reads it.
+const AFTER_DEPLOY = {};
 const APPROVAL = "gate_outbound.operator_approval";
 const EMPTY_APPROVAL = `SELECT set_config('${APPROVAL}', '', true)`;
 

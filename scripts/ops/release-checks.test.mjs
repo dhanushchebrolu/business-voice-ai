@@ -80,13 +80,10 @@ describe("SQL is split into statements as PostgreSQL reads it", () => {
 });
 
 const M = {
-  tokens: "supabase/migrations/20261208090000_operator_bridge_token_scope.sql",
-  save: "supabase/migrations/20261209090000_business_setup_save.sql",
-  closed: "supabase/migrations/20261209100000_closed_customer_outbound_guards.sql",
-  guard: "supabase/migrations/20261210090000_business_setup_guard.sql",
+  store: "supabase/migrations/20261211090000_sarvam_mcp_connection.sql",
 };
 const gate = (kind, v) => `docs/gate-outbound-${kind}-${v}.sql`;
-const EXEC = gate("execute", "20261209100000");
+const EXEC = gate("execute", "20261211090000");
 const UNDOCUMENTED = /SQL that is not documented/;
 const GONE =
   /documented SQL is missing or changed|SQL that is not documented|repeated or out of order/;
@@ -101,18 +98,18 @@ describe("migration gate integrity", () => {
 
   test("an unexpected gate, rollback or migration file is refused", () => {
     for (const path of [
-      "docs/gate-outbound-execute-20261211090000.sql",
+      "docs/gate-outbound-execute-20261212090000.sql",
       "docs/gate-outbound-cleanup-20261212090000.sql",
       "docs/production-rollback-20261212090000-second.sql",
     ])
       refused({ [path]: "SELECT 1;" }, sqlProblems, /unexpected release SQL file/);
     refused(
-      { "supabase/migrations/20261211090000_more.sql": "SELECT 1;" },
+      { "supabase/migrations/20261212090000_more.sql": "SELECT 1;" },
       sqlProblems,
       /pending migrations are/,
     );
     refused(
-      { "supabase/migrations/20261208500000_between.sql": "SELECT 1;" },
+      { "supabase/migrations/20261210500000_between.sql": "SELECT 1;" },
       sqlProblems,
       /pending migrations are/,
     );
@@ -122,8 +119,8 @@ describe("migration gate integrity", () => {
     refused(
       {
         [EXEC]: swap(
-          "IS DISTINCT FROM '20261209090000' THEN",
-          "IS DISTINCT FROM '20261208090000' THEN",
+          "IS DISTINCT FROM '20261210090000' THEN",
+          "IS DISTINCT FROM '20261209100000' THEN",
         ),
       },
       sqlProblems,
@@ -133,7 +130,7 @@ describe("migration gate integrity", () => {
 
   test("a gate left stale by a changed migration, rollback or generator is refused", () => {
     const stale = (edits) => text(gateProblems(release(edits, { repin: true })));
-    assert.match(stale({ [M.closed]: append("-- note") }), /execute-20261209100000.*generator/);
+    assert.match(stale({ [M.store]: append("-- note") }), /execute-20261211090000.*generator/);
     assert.match(stale({ [gate("verify", PENDING[0])]: append("-- note") }), /generator/);
     assert.match(
       stale({
@@ -154,13 +151,7 @@ describe("migration gate integrity", () => {
     );
   });
 
-  test("migrations that must never be reversed keep their rollback protections", () => {
-    const undo = "docs/production-rollback-20261209090000-business-setup-save.sql";
-    refused(
-      { [undo]: swap("RAISE EXCEPTION 'ROLLBACK_REFUSED", "RAISE NOTICE 'ROLLBACK_REFUSED") },
-      sqlProblems,
-      GONE,
-    );
+  test("every rollback gate keeps its operator approval", () => {
     for (const v of PENDING)
       refused(
         {
@@ -177,63 +168,39 @@ describe("migration gate integrity", () => {
 
 describe("dangerous SQL tampering", () => {
   const cases = [
-    ["a DELETE", M.tokens, append("DELETE FROM public.operator_bridge_tokens;")],
-    ["a DROP", M.save, append("DROP TABLE public.businesses CASCADE;")],
-    ["a privilege granted", M.closed, append("GRANT ALL ON public.call_logs TO anon;")],
+    ["a DELETE", M.store, append("DELETE FROM public.operator_bridge_tokens;")],
+    ["a DROP", M.store, append("DROP TABLE public.businesses CASCADE;")],
+    ["a privilege granted", M.store, append("GRANT ALL ON public.sarvam_mcp_connections TO anon;")],
     [
       "a privilege no longer revoked",
-      M.closed,
-      swap(
-        "REVOKE ALL ON FUNCTION public.authorize_outbound_dial(uuid) FROM PUBLIC, anon, authenticated;",
-        "",
-      ),
+      M.store,
+      swap("REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated;", ""),
+    ],
+    [
+      "row level security no longer enabled",
+      M.store,
+      swap("ALTER TABLE public.sarvam_mcp_oauth_states ENABLE ROW LEVEL SECURITY;", ""),
     ],
     [
       "a disabled trigger",
-      M.closed,
+      M.store,
       append("ALTER TABLE public.call_logs DISABLE TRIGGER trg_call_logs_outbound_eligibility;"),
     ],
     [
-      "a trigger commented out",
-      M.closed,
-      (t) =>
-        swap(
-          "CREATE TRIGGER trg_phone_numbers_closed_customer",
-          "/* CREATE TRIGGER trg_phone_numbers_closed_customer",
-        )(t).replace(
-          "guard_closed_customer_number();\n\nREVOKE",
-          "guard_closed_customer_number(); */\n\nREVOKE",
-        ),
-    ],
-    [
-      "a weakened constraint",
-      M.tokens,
-      swap("CHECK (agent_role IN ('inbound', 'outbound'))", "CHECK (true)"),
-    ],
-    [
-      "a removed authorization check",
-      M.closed,
+      "a statement commented out",
+      M.store,
       swap(
-        "IF lifecycle IN ('suspended', 'cancelled', 'archived') THEN\n    RETURN 'customer_closed';",
-        "IF false THEN\n    RETURN 'customer_closed';",
+        "REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated;",
+        "/* REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated; */",
       ),
     ],
-    [
-      "a commented-out check inside a function",
-      M.closed,
-      swap("    reason := 'outbound_paused';", "    -- reason := 'outbound_paused';\n    NULL;"),
-    ],
-    [
-      "a removed member check",
-      M.save,
-      swap("IF NOT public.is_org_member(_org) THEN", "IF false THEN"),
-    ],
+    ["a weakened constraint", M.store, swap("CHECK (id = 'default')", "CHECK (true)")],
     [
       "an extra statement hidden after a comment mark in a string",
-      M.guard,
+      M.store,
       append("SELECT '--'; TRUNCATE public.businesses;"),
     ],
-    ["statements repeated", M.guard, (t) => `${t}\n${t}`],
+    ["statements repeated", M.store, (t) => `${t}\n${t}`],
   ];
   for (const [what, path, edit] of cases)
     test(`${what} is refused in a migration`, () => refused({ [path]: edit }, sqlProblems, GONE));
@@ -243,10 +210,10 @@ describe("dangerous SQL tampering", () => {
       swap("\nDO $check$", "\nDELETE FROM public.organizations;\nDO $check$"),
       swap("\nDO $check$", "\nALTER TABLE public.phone_numbers DISABLE TRIGGER ALL;\nDO $check$"),
       swap(
-        "GRANT EXECUTE ON FUNCTION public.authorize_outbound_dial(uuid) TO service_role;",
-        "GRANT EXECUTE ON FUNCTION public.authorize_outbound_dial(uuid) TO anon;",
+        "REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated;",
+        "GRANT ALL ON public.sarvam_mcp_connections TO anon;",
       ),
-      swap("RAISE EXCEPTION 'GATE_20261209100000_CHECK: existing", "RAISE NOTICE 'x: existing"),
+      swap("RAISE EXCEPTION 'GATE_20261211090000_CHECK: existing", "RAISE NOTICE 'x: existing"),
     ])
       refused({ [EXEC]: edit }, sqlProblems, GONE);
   });
@@ -301,7 +268,7 @@ describe("database and approval guards (checked even with the documented list re
 
   test("an approval set by a migration or rollback file is refused", () => {
     refused(
-      { [M.tokens]: append("ALTER DATABASE postgres SET gate_outbound.operator_approval = 'x';") },
+      { [M.store]: append("ALTER DATABASE postgres SET gate_outbound.operator_approval = 'x';") },
       sqlProblems,
       /sets or reads a gate approval/,
     );
@@ -316,7 +283,7 @@ describe("database and approval guards (checked even with the documented list re
   });
 
   test("a verification script that could write is refused", () => {
-    const path = gate("verify", "20261209100000");
+    const path = gate("verify", "20261211090000");
     refused(
       { [path]: swap("begin transaction read only;", "begin;") },
       sqlProblems,

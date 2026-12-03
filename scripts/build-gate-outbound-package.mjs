@@ -419,6 +419,30 @@ GATES[20261210090000] = {
   newColumns: {},
 };
 
+// Agent builder release (2026-12): the Sarvam MCP sign-in store, service role only.
+const MCP_TABLES = ["sarvam_mcp_connections", "sarvam_mcp_oauth_states"];
+const serviceOnlyTable = (t) =>
+  `(SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.${t}'))
+     AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = '${t}')
+     AND NOT has_table_privilege('anon', 'public.${t}', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
+     AND NOT has_table_privilege('authenticated', 'public.${t}', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
+     AND has_table_privilege('service_role', 'public.${t}', 'SELECT, INSERT, UPDATE, DELETE')`;
+GATES[20261211090000] = {
+  name: "sarvam_mcp_connection",
+  previous: "20261210090000",
+  rollback: "docs/production-rollback-20261211090000-sarvam-mcp-connection.sql",
+  extraTables: SETUP_TABLES,
+  outboundPrecondition: false,
+  approval: true,
+  absent: MCP_TABLES.map((t) => `to_regclass('public.${t}') IS NULL`).join(" AND "),
+  present: `${cols("sarvam_mcp_connections", ["id", "client_id", "redirect_uri", "encrypted_tokens", "access_expires_at", "connected_by", "connected_at", "last_error", "updated_at"])}
+         = 'access_expires_at:timestamp with time zone:YES:-,client_id:text:NO:-,connected_at:timestamp with time zone:YES:-,connected_by:uuid:YES:-,encrypted_tokens:text:YES:-,id:text:NO:''default''::text,last_error:text:YES:-,redirect_uri:text:NO:-,updated_at:timestamp with time zone:NO:now()'
+     AND ${cols("sarvam_mcp_oauth_states", ["state_hash", "code_verifier", "created_by", "created_at", "expires_at", "consumed_at"])}
+         = 'code_verifier:text:NO:-,consumed_at:timestamp with time zone:YES:-,created_at:timestamp with time zone:NO:now(),created_by:uuid:NO:-,expires_at:timestamp with time zone:NO:-,state_hash:text:NO:-'
+     AND ${MCP_TABLES.map(serviceOnlyTable).join("\n     AND ")}`,
+  newColumns: {},
+};
+
 const VERSION = process.argv[2];
 const gate = GATES[VERSION];
 if (!gate) throw new Error(`no gate described for ${VERSION}`);

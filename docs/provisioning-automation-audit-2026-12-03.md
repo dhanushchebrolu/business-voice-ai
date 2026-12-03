@@ -161,7 +161,7 @@ One button per customer on Admin > Provisioning ("Build agents automatically"):
   press records an `agent_builder_run` event with each step's status; safe to press again.
 - `src/components/admin/SarvamAgentBuilderPanel.tsx`, `sarvam-agent-builder.functions.ts`,
   route `/api/public/integrations/sarvam/callback`.
-- Migration parked in `docs/next-release/` (see its README): not applied, not in the release.
+- Migration `supabase/migrations/20261211090000_sarvam_mcp_connection.sql`, prepared as the next release (`docs/release-20261211-sarvam-agent-builder.md`); not applied.
 
 Manual steps that remain: owner approves and applies the store migration and sets
 `SARVAM_MCP_TOKEN_KEY` (once); an admin connects Sarvam (once, or daily if Sarvam issues no

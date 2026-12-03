@@ -235,7 +235,7 @@ const b64url = (b: Buffer) =>
   b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 // The two tables are not in the generated types until the migration is applied and types regenerated.
-/** The two tables ship with the next release's migration (docs/next-release/); until it is applied: */
+/** The two tables ship with migration 20261211090000 (docs/release-20261211-sarvam-agent-builder.md); until it is applied: */
 export const STORE_NOT_INSTALLED =
   "The Sarvam connection store is not installed yet (migration 20261211090000_sarvam_mcp_connection, pending owner approval).";
 const notInstalled = (e: { code?: string } | null) => e?.code === "PGRST205" || e?.code === "42P01";
