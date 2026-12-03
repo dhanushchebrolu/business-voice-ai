@@ -2,11 +2,13 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { runProvisioningPipeline } from "./provisioning-pipeline.server.ts";
 import {
+  MAX_STALE_RECLAIMS,
   MIN_ATTEMPT_SUBREQUESTS,
   STALE_RUNNING_MS,
   runProvisioning,
   sweepProvisioningRetries,
   type RunProvisioningInput,
+  type RunProvisioningResult,
 } from "./provisioning-runs.server.ts";
 import { startVoiceActivation } from "./voice-activation.server.ts";
 import { listWorkOrders } from "./operator-bridge.server.ts";
@@ -768,5 +770,59 @@ describe("an attempt the Worker could not finish is never started, and a strande
     );
     assert.equal(h.mock.calls.create, 0, "no deployment before the steps that need one");
     assert.equal((await sweep(claimedAt + STALE_RUNNING_MS + 120_000)).processed, 0);
+  });
+
+  test("an attempt that dies every time is reclaimed at most MAX_STALE_RECLAIMS times, then waits for a person's retry", async () => {
+    const { db, h } = await readyToResume();
+    assert.equal((await h.tick()).processed, 1);
+    assignNumber(db)();
+    let clock = T0 + 10 * 60_000;
+    const stamp = () => (job(db)["updated_at"] = new Date(clock).toISOString());
+    // The first crash: claimed, then nothing more was written.
+    Object.assign(job(db), { status: "running", attempts: Number(job(db)["attempts"]) + 1 });
+    stamp();
+    // Each reclaim dies the same way: the claim lands, the attempt never finishes.
+    const dying = async (a: Admin, i: RunProvisioningInput): Promise<RunProvisioningResult> => {
+      void runProvisioning(
+        a,
+        i,
+        () => new Promise(() => {}),
+        () => new Date(clock),
+      );
+      await new Promise((r) => setImmediate(r));
+      stamp();
+      return { runId: String(job(db)["id"]), claimed: true, status: "running", result: null };
+    };
+    const reclaims = (): number =>
+      Number((job(db)["diagnostics"] as { staleReclaims?: number }).staleReclaims ?? 0);
+    const sweep = () => {
+      clock += STALE_RUNNING_MS + 60_000;
+      return sweepProvisioningRetries(db.client, { now: new Date(clock), run: dying });
+    };
+
+    for (let n = 1; n <= MAX_STALE_RECLAIMS; n++) {
+      const s = await sweep();
+      assert.deepEqual([s.stuck, s.processed, s.parked], [1, 1, 0]);
+      assert.equal(reclaims(), n, "the claim itself records the reclaim");
+    }
+    const attempts = job(db)["attempts"];
+    const parked = await sweep();
+    assert.deepEqual([parked.stuck, parked.processed, parked.parked], [0, 0, 1]);
+    assert.equal(job(db)["attempts"], attempts, "a parked job is not claimed again");
+    assert.equal(job(db)["status"], "running");
+    assert.equal((await sweep()).processed, 0, "nor on any later tick");
+
+    // A person's retry continues the same job and resets the count.
+    const retried = await runProvisioning(
+      db.client,
+      { organizationId: ORG, trigger: "admin_retry", force: true },
+      (x, o, hh) => runProvisioningPipeline(x, o, h.mock.d, hh.onStep, hh),
+      () => new Date(clock),
+    );
+    assert.equal(retried.claimed, true);
+    assert.equal(job(db)["status"], "waiting");
+    assert.equal(reclaims(), 0);
+    assert.equal(table(db, "provisioning_runs").length, 1, "the same job, never a second one");
+    assert.equal(h.mock.calls.create, 0, "no deployment created by any reclaim");
   });
 });

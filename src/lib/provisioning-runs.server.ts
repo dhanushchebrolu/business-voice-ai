@@ -53,6 +53,13 @@ export const MIN_ATTEMPT_MS = 10_000;
  * waiting step, 99 for deploy-verify-activate, plus about 6 for the business snapshot).
  */
 export const MIN_ATTEMPT_SUBREQUESTS = 120;
+/**
+ * The sweep reclaims a crashed ("running" past the stale window) attempt at most this many times
+ * in a row. An attempt that dies before recording anything (2026-12-03: the Worker's request cap)
+ * would otherwise be restarted every stale window for ever. Past it the job waits, untouched,
+ * for a person's Retry; any recorded outcome or a person's retry resets the count.
+ */
+export const MAX_STALE_RECLAIMS = 2;
 
 type Admin = SupabaseClient<Database>;
 export interface OrchestrateHooks {
@@ -430,9 +437,19 @@ export async function runProvisioning(
       attempts: current.attempts + 1,
       // The customer's submission takes over an older job, so the sweep may continue it.
       ...(input.trigger === "customer_activate" ? { trigger: input.trigger } : {}),
+      // Written by the claim itself: an attempt that dies before recording anything still counts.
       ...(unattended
-        ? {}
-        : { diagnostics: { ...diagnostics, authorized: true } as unknown as Json }),
+        ? stale
+          ? {
+              diagnostics: {
+                ...diagnostics,
+                staleReclaims: Number(diagnostics["staleReclaims"] ?? 0) + 1,
+              } as unknown as Json,
+            }
+          : {}
+        : {
+            diagnostics: { ...diagnostics, authorized: true, staleReclaims: 0 } as unknown as Json,
+          }),
       started_at: now().toISOString(),
       next_attempt_at: null,
     })
@@ -650,6 +667,8 @@ export interface SweepResult {
   errors: number;
   /** Runs not started this tick because too little time or too few requests were left. */
   deferred: number;
+  /** Crashed runs reclaimed MAX_STALE_RECLAIMS times in a row: left for a person's Retry. */
+  parked: number;
 }
 
 /**
@@ -660,7 +679,8 @@ export interface SweepResult {
  * the change mark of its last attempt. Resumes, through runProvisioning's own claim and
  * backoff checks:
  *   1. jobs whose automatic retry is due (pending + next_attempt_at <= now);
- *   2. jobs stuck "running" past the stale window (a crashed attempt);
+ *   2. jobs stuck "running" past the stale window (a crashed attempt), at most
+ *      MAX_STALE_RECLAIMS times in a row; then they wait for a person's Retry;
  *   3. customer-started jobs in ANY waiting state whose prerequisites (WAITED_ON; business
  *      setup too while it waits for onboarding) CHANGED since the job last ran, so every
  *      person's step continues the job by itself. A job that has already re-run on the current
@@ -727,7 +747,16 @@ export async function sweepProvisioningRetries(
   const seenChange = (r: { diagnostics: unknown }) =>
     (r.diagnostics as { seenChange?: unknown } | null)?.seenChange;
   const due = allDue.filter(authorized);
-  const stuck = allStuck.filter(authorized);
+  const staleReclaims = (r: { diagnostics: unknown }) =>
+    Number((r.diagnostics as { staleReclaims?: unknown } | null)?.staleReclaims ?? 0);
+  const stuckAuthorized = allStuck.filter(authorized);
+  const stuck = stuckAuthorized.filter((r) => staleReclaims(r) < MAX_STALE_RECLAIMS);
+  const parked = stuckAuthorized.length - stuck.length;
+  if (parked)
+    console.warn("provisioning_sweep:stale_parked", {
+      runs: stuckAuthorized.filter((r) => staleReclaims(r) >= MAX_STALE_RECLAIMS).map((r) => r.id),
+      reclaims: MAX_STALE_RECLAIMS,
+    });
   // Without the mark of its last attempt nothing can be called "new", so it is not run.
   const waiting = allWaiting.filter((w) => authorized(w) && typeof seenChange(w) === "string");
   const held =
@@ -735,7 +764,7 @@ export async function sweepProvisioningRetries(
     allStuck.length +
     allWaiting.length -
     due.length -
-    stuck.length -
+    stuckAuthorized.length -
     waiting.length;
 
   let changed: typeof waiting = [];
@@ -809,5 +838,6 @@ export async function sweepProvisioningRetries(
     processed,
     errors,
     deferred,
+    parked,
   };
 }

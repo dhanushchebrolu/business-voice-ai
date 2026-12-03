@@ -86,6 +86,19 @@ On the Free plan automatic provisioning therefore waits (deferred, never strande
 needs Workers Paid (an owner decision: it costs money) and `SUBREQUEST_LIMIT` set to that plan's
 cap. The admin buttons (Retry provisioning, Build agent) run in one request and have the same cap.
 
+Confirmed on the Cloudflare dashboard 2026-12-03: the account is on Workers Free (50 subrequests
+per request, 10 ms CPU). Workers Paid: 10,000 by default, raised per Worker with
+`"limits": { "subrequests": N }` in `wrangler.json` (wrangler 4.168 supports it; up to 10M).
+`wrangler.json` sets no `limits`, so after an upgrade `SUBREQUEST_LIMIT` = `10000` matches. If
+`limits.subrequests` is ever set, set `SUBREQUEST_LIMIT` to the same number. The counter sees every
+`fetch` (Supabase and Sarvam both call the global `fetch` at call time); Durable Object calls are
+not counted (separate internal-services cap) and provisioning makes none.
+
+A crashed attempt (status "running" past the 10-minute stale window) is reclaimed by the sweep at
+most twice in a row (`MAX_STALE_RECLAIMS`, counted by the claim itself). After that it stays
+"stuck" in Admin → Provisioning, untouched, until a person presses Retry provisioning (which resets
+the count). Log line: `provisioning_sweep:stale_parked`.
+
 ## The one per-customer manual step: Sarvam tool credentials
 
 Owner decision (2026-12-03): ship with this step manual; do not wait for Sarvam's allow-list. Never
