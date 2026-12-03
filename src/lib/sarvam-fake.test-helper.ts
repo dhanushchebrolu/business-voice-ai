@@ -33,9 +33,15 @@ export function fakeSarvam() {
    * Sarvam behaviour seen live, off unless a test turns it on:
    * - toolsCreatedOn: a new tool is listed on the state at once (as on the 2026-12-03 clone);
    * - ignoreDisableWithEnable: a set_tools carrying enable AND disable applies only the enable;
-   * - ignoreDisable: the next N set_tools calls answer but leave every disable unapplied.
+   * - ignoreDisable: the next N set_tools calls answer but leave every disable unapplied;
+   * - commitNotListed: a commit answers but no new committed version is listed.
    */
-  const quirks = { toolsCreatedOn: false, ignoreDisableWithEnable: false, ignoreDisable: 0 };
+  const quirks = {
+    toolsCreatedOn: false,
+    ignoreDisableWithEnable: false,
+    ignoreDisable: 0,
+    commitNotListed: false,
+  };
   const agent = (id: unknown) => {
     const a = agents.find((x) => x.app_id === id);
     if (!a) throw new SarvamMcpError("agent not found", 404, false, "not_found");
@@ -177,16 +183,20 @@ export function fakeSarvam() {
           return { enabled: enable, disabled: disable, changed: ["tools"] };
         }
         if (op === "commit") {
-          const v = a.versions.length + 1;
-          a.versions.push({ app_version: v, tools: copy(a.tools) });
-          return { app_version: v };
+          if (!quirks.commitNotListed)
+            a.versions.push({ app_version: a.versions.length + 1, tools: copy(a.tools) });
+          // Like Sarvam (seen live 2026-12-03): the answer names the NEW DRAFT, not the commit.
+          return { app_version: a.versions.length + 1, changed: ["committed"] };
         }
         if (op === "get") {
           const inc = (p["include"] as string[]) ?? [];
-          const v = p["app_version"]
-            ? a.versions.find((x) => x.app_version === p["app_version"])
-            : null;
-          if (p["app_version"] && !v)
+          // Like Sarvam: the draft is numbered one past the last commit and reads as the draft.
+          const draftNo = a.versions.length + 1;
+          const v =
+            p["app_version"] && p["app_version"] !== draftNo
+              ? a.versions.find((x) => x.app_version === p["app_version"])
+              : null;
+          if (p["app_version"] && p["app_version"] !== draftNo && !v)
             throw new SarvamMcpError("no version", 404, false, "not_found");
           return {
             id: a.app_id,
@@ -229,10 +239,10 @@ export function fakeSarvam() {
               : {}),
             ...(inc.includes("versions")
               ? {
-                  versions: a.versions.map((x) => ({
-                    app_version: x.app_version,
-                    status: "committed",
-                  })),
+                  versions: [
+                    ...a.versions.map((x) => ({ app_version: x.app_version, status: "committed" })),
+                    { app_version: draftNo, status: "draft" },
+                  ],
                 }
               : {}),
           };

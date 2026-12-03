@@ -539,28 +539,32 @@ export async function buildCustomerAgent(
         return await finish("failed", "Build again; it switches the tools as the work order says.");
       }
 
-      // Commit, then check the frozen version.
-      const committed = (await mcp.call("agents", { operation: "commit", id: agentId })) as {
-        app_version?: number;
-        version?: number;
-      };
-      version = committed.app_version ?? committed.version ?? null;
-      if (!version) {
+      // Commit, then check the frozen version. The version comes from Sarvam's list, never the
+      // commit's answer: live 2026-12-03 that answer carried the NEW DRAFT's number (v2 while
+      // v1 was committed), and registering it deployed an editable draft.
+      const latestCommitted = async () => {
         const v = (await mcp.call("agents", {
           operation: "get",
           id: agentId,
           params: { include: ["versions"] },
-        })) as {
-          versions?: { app_version: number; status: string }[];
-        };
-        version =
-          Math.max(
-            0,
-            ...(v.versions ?? []).filter((x) => x.status !== "draft").map((x) => x.app_version),
-          ) || null;
-      }
+        })) as { versions?: { app_version: number; status: string }[] };
+        return Math.max(
+          0,
+          ...(v.versions ?? [])
+            .filter((x) => x.status === "committed")
+            .map((x) => Number(x.app_version)),
+        );
+      };
+      const before = await latestCommitted();
+      await mcp.call("agents", { operation: "commit", id: agentId });
+      const after = await latestCommitted();
+      version = after > before ? after : null;
       if (!version) {
-        step("commit", "failed", "no committed version found after the commit");
+        step(
+          "commit",
+          "failed",
+          `Sarvam lists no new committed version after the commit (latest committed: ${before || "none"})`,
+        );
         return await finish("failed", "Build again.");
       }
       step("commit", "done", `committed version ${version}`);

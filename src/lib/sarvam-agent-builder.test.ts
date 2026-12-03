@@ -140,6 +140,38 @@ describe("buildCustomerAgent: the one-button path", () => {
     assert.equal(agent["sarvam_app_version"], 1);
   });
 
+  test("the commit's answer names the new draft (live 2026-12-03): the committed version is registered, never the draft", async () => {
+    const { db, sarvam, build } = await setup();
+    await build();
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    const r = await build();
+    assert.equal(r.outcome, "registered", JSON.stringify(r.steps));
+    // Sarvam now lists v1 committed and v2 as the draft; the commit answered 2.
+    const answered = (await sarvam.mcp.call("agents", {
+      operation: "get",
+      id: sarvam.agents[0]!.app_id,
+      params: { include: ["versions"] },
+    })) as { versions: { app_version: number; status: string }[] };
+    assert.deepEqual(
+      answered.versions.map((v) => `${v.app_version}:${v.status}`),
+      ["1:committed", "2:draft"],
+    );
+    assert.equal(r.version, 1);
+    assert.equal(db.tables["agent_configs"]![0]!["sarvam_app_version"], 1);
+  });
+
+  test("a commit Sarvam does not list as committed fails the build and registers nothing", async () => {
+    const { db, sarvam, build } = await setup();
+    await build();
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    // The commit answers but no committed version appears (lost or still a draft).
+    sarvam.quirks.commitNotListed = true;
+    const r = await build();
+    assert.equal(r.outcome, "failed", JSON.stringify(r.steps));
+    assert.match(r.steps.find((s) => s.key === "commit")!.detail, /no new committed version/);
+    assert.equal(db.tables["agent_configs"]![0]!["sarvam_app_version"], null);
+  });
+
   test("a credential missing on some tools names exactly those tools", async () => {
     const { sarvam, build } = await setup();
     await build();
