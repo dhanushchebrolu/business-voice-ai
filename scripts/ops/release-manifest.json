@@ -655,7 +655,7 @@
     "src/lib/request-key.ts": "cc9cf406087088e82cb3a2bb2df46d18a36b0ee32cab8bbe61cc2dab81dd2621",
     "src/lib/sarvam-admin-calls.server.ts": "d4521f5d41e6fdce6d5efe55a0d6138bb1eb0555b454f0caf1991eb7b60e1562",
     "src/lib/sarvam-admin-dashboard.server.test.ts": "31fb7875292c91e1d195469218182907275e9ee63dee9309a49bec9455aacb64",
-    "src/lib/sarvam-admin.functions.test.ts": "4509f47dead9acd0e5586ea8ca7f21f85708e2b2a64e05498c435bab4df0fd79",
+    "src/lib/sarvam-admin.functions.test.ts": "e5ccbc2b0ee7a5e9b520957af16ed192a3aeac16703d6b1ef2bdb8f8c2584120",
     "src/lib/sarvam-admin.functions.ts": "08477e9cd814d8bfc90e27c9977f2325fdeeac02d28e1e6e903043f230c09c66",
     "src/lib/sarvam-agent-api.server.test.ts": "75bf1738a8124124bbeeae3d77aa35db00d58010fa80b3fbf7268f4e358deb73",
     "src/lib/sarvam-agent-api.server.ts": "50d4d7fb29d06a27ed0d18cc49466cc551b28b8679bb80300f44a12946e33ede",
