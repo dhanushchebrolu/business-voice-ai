@@ -46,6 +46,13 @@ export type ProvisioningRunStatus = "pending" | "running" | "waiting" | "succeed
 
 export const ACTIVE_RUN_STATUSES = ["pending", "running", "waiting"] as const;
 export const STALE_RUNNING_MS = 10 * 60 * 1000;
+/** The time one attempt needs to reach its result (observed: about 2 s; Sarvam calls add more). */
+export const MIN_ATTEMPT_MS = 10_000;
+/**
+ * The outgoing requests one attempt may need (measured in provisioning tests: 37-48 for a
+ * waiting step, 99 for deploy-verify-activate, plus about 6 for the business snapshot).
+ */
+export const MIN_ATTEMPT_SUBREQUESTS = 120;
 
 type Admin = SupabaseClient<Database>;
 export interface OrchestrateHooks {
@@ -641,6 +648,8 @@ export interface SweepResult {
   changed: number;
   processed: number;
   errors: number;
+  /** Runs not started this tick because too little time or too few requests were left. */
+  deferred: number;
 }
 
 /**
@@ -657,7 +666,9 @@ export interface SweepResult {
  *      person's step continues the job by itself. A job that has already re-run on the current
  *      state is left alone: re-running it every minute would change nothing and only grow the
  *      event trail.
- * Bounded per tick (maxRuns claimed runs, budgetMs); the rest take their turn in later ticks.
+ * Bounded per tick (maxRuns claimed runs, budgetMs; no attempt starts with less than
+ * MIN_ATTEMPT_MS before options.deadline or fewer than MIN_ATTEMPT_SUBREQUESTS requests left);
+ * the rest take their turn in later ticks.
  */
 export async function sweepProvisioningRetries(
   admin: Admin,
@@ -665,9 +676,15 @@ export async function sweepProvisioningRetries(
     now?: Date;
     maxRuns?: number;
     budgetMs?: number;
+    /** When the surrounding job is cut off (epoch ms): no attempt starts too close to it. */
+    deadline?: number;
+    /** Outgoing requests this Worker invocation may still make: no attempt starts without enough. */
+    subrequestsLeft?: () => number;
+    clock?: () => number;
     run?: (admin: Admin, input: RunProvisioningInput) => Promise<RunProvisioningResult>;
   } = {},
 ): Promise<SweepResult> {
+  const clock = options.clock ?? Date.now;
   const now = options.now ?? new Date();
   const run = options.run ?? ((a, i) => runProvisioning(a, i));
   // Every candidate is read (no fixed window that a job could stay outside of).
@@ -750,12 +767,28 @@ export async function sweepProvisioningRetries(
   const seen = new Set<string>();
   const queue = turns.filter((r) => !seen.has(r.organization_id) && seen.add(r.organization_id));
   const maxRuns = options.maxRuns ?? 3;
-  const deadline = Date.now() + (options.budgetMs ?? 15_000);
+  const deadline = clock() + (options.budgetMs ?? 15_000);
   let processed = 0;
   let errors = 0;
+  let deferred = 0;
   // Only claimed runs use up the tick's slots; a failing job does not block the next one.
   for (const r of queue) {
-    if (processed >= maxRuns || errors >= maxRuns * 3 || Date.now() > deadline) break;
+    if (processed >= maxRuns || errors >= maxRuns * 3 || clock() > deadline) break;
+    // An attempt cut off mid-step (job timeout, or the Worker's per-invocation request cap)
+    // stays "running" until the stale window and cannot even record why: start none that
+    // could not finish. The job is left exactly as it is for a later tick.
+    const outOfTime = options.deadline !== undefined && options.deadline - clock() < MIN_ATTEMPT_MS;
+    const left = options.subrequestsLeft?.() ?? Infinity;
+    if (outOfTime || left < MIN_ATTEMPT_SUBREQUESTS) {
+      deferred = queue.length - queue.indexOf(r);
+      console.warn("provisioning_sweep:deferred", {
+        runs: deferred,
+        reason: outOfTime ? "job time" : "worker subrequest limit",
+        subrequestsLeft: left,
+        needed: MIN_ATTEMPT_SUBREQUESTS,
+      });
+      break;
+    }
     try {
       const out = await run(admin, {
         organizationId: r.organization_id,
@@ -775,5 +808,6 @@ export async function sweepProvisioningRetries(
     changed: changed.length,
     processed,
     errors,
+    deferred,
   };
 }

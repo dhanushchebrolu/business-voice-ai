@@ -62,6 +62,30 @@ None of these is needed for this release. Unset, the code behaves exactly as bef
 Number confirmation runs whenever Sarvam is connected. It checks the number with Sarvam and
 onboards it on the connection only if the provider account already holds it.
 
+## Worker request limit (found live 2026-12-03)
+
+Cloudflare caps the outgoing requests of one Worker invocation (50 on the Workers Free plan;
+every Supabase query and Sarvam call counts). One cron tick runs all due jobs in one
+invocation. On 2026-12-03 the VAA-000005 job's resume hit the cap (`Too many subrequests by
+single Worker invocation`): every later request failed, so the attempt could not record its
+result and the job stayed "running" until the 10-minute stale window.
+
+Measured in the provisioning tests: one resume that ends waiting needs 37-48 requests, the
+deploy-verify-activate attempt about 99, plus about 6 for the business snapshot. An agent
+build makes dozens of Sarvam calls. These cannot fit in 50 on any split of the tick.
+
+Since the scheduler-budget fix, the provisioning sweep (45 s job timeout) starts an attempt only
+with at least 10 s and 120 requests left, the number pass with 40, the agent build with 150.
+Otherwise it logs `provisioning_sweep:deferred` and leaves the job untouched for a later tick.
+
+| Worker variable    | Meaning                                                                                  | Unset |
+| ------------------ | ---------------------------------------------------------------------------------------- | ----- |
+| `SUBREQUEST_LIMIT` | The plan's per-invocation request cap. Set it to the Workers Paid limit after an upgrade | 50    |
+
+On the Free plan automatic provisioning therefore waits (deferred, never stranded). Running it
+needs Workers Paid (an owner decision: it costs money) and `SUBREQUEST_LIMIT` set to that plan's
+cap. The admin buttons (Retry provisioning, Build agent) run in one request and have the same cap.
+
 ## The one per-customer manual step: Sarvam tool credentials
 
 Owner decision (2026-12-03): ship with this step manual; do not wait for Sarvam's allow-list. Never

@@ -3,6 +3,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { supabaseQueueStore, type QueueStore } from "./queue.server.ts";
 import { runDueJobs, type JobHandler, type RunSummary } from "./runner.server.ts";
 import { buildJobHandlers } from "./handlers.server.ts";
+import { installSubrequestCounter, startSubrequestBudget } from "./invocation-budget.ts";
 
 /**
  * One scheduled tick (the Worker's cron trigger, every minute):
@@ -17,12 +18,21 @@ import { buildJobHandlers } from "./handlers.server.ts";
 
 export const ALERT_OLDEST_DUE_SECONDS = 10 * 60;
 
+/**
+ * The provisioning sweep resumes jobs, assigns numbers and builds agents in Sarvam (many
+ * provider calls). 20 s cut attempts off mid-step and left them "running" until the
+ * 10-minute stale window. If a slow tick lets two sweeps overlap, each job attempt is still
+ * claimed once (compare-and-set on attempts) and the agent builder finds an agent by its name.
+ */
+export const PROVISIONING_SWEEP_TIMEOUT_MS = 45_000;
+
 export interface TickOptions {
   supabaseAdmin: SupabaseClient<Database>;
   now?: Date;
   store?: QueueStore;
   handlers?: Record<string, JobHandler>;
   budgetMs?: number;
+  subrequestsLeft?: () => number;
 }
 
 export interface TickResult {
@@ -78,6 +88,8 @@ export async function runScheduledTick(options: TickOptions): Promise<TickResult
     worker,
     handlers: options.handlers ?? buildJobHandlers({ supabaseAdmin: options.supabaseAdmin, store }),
     budgetMs: options.budgetMs ?? 20_000,
+    jobTimeoutsMs: { "sweep.provisioning_retry": PROVISIONING_SWEEP_TIMEOUT_MS },
+    ...(options.subrequestsLeft ? { subrequestsLeft: options.subrequestsLeft } : {}),
   });
 
   const { data: stats } = await options.supabaseAdmin.rpc("job_queue_stats", {});
@@ -105,9 +117,15 @@ export async function handleScheduledEvent(scheduledTime: number): Promise<void>
     console.info("jobs:tick_skipped", { reason: "JOBS_SCHEDULER_ENABLED=false" });
     return;
   }
+  installSubrequestCounter();
+  const budget = startSubrequestBudget();
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   try {
-    await runScheduledTick({ supabaseAdmin, now: new Date(scheduledTime) });
+    await runScheduledTick({
+      supabaseAdmin,
+      now: new Date(scheduledTime),
+      subrequestsLeft: budget.left,
+    });
   } catch (err) {
     console.error("jobs:tick_failed", { error: (err as Error).message });
   }

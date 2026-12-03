@@ -116,6 +116,60 @@ describe("runDueJobs", () => {
     });
     assert.equal(summary.claimed, 10);
   });
+
+  test("a kind with its own timeout gets it, its deadline and the request budget; the lease covers it", async () => {
+    const leases: number[] = [];
+    const store = new (class extends FakeStore {
+      override async claim(worker: string, limit: number, leaseSeconds?: number) {
+        leases.push(leaseSeconds!);
+        return super.claim(worker, limit);
+      }
+    })();
+    await store.enqueue({ kind: "long", idempotencyKey: "l" });
+    await store.enqueue({ kind: "short", idempotencyKey: "s" });
+    const seen: Record<string, { deadline: number; left: number }> = {};
+    const handler =
+      (kind: string) =>
+      async (_j: Job, ctx?: { deadline: number; subrequestsLeft: () => number }) => {
+        seen[kind] = { deadline: ctx!.deadline, left: ctx!.subrequestsLeft() };
+      };
+    await runDueJobs(store, {
+      worker: "w1",
+      budgetMs: 5_000,
+      jobTimeoutMs: 20_000,
+      jobTimeoutsMs: { long: 45_000 },
+      now: () => 1_000,
+      subrequestsLeft: () => 7,
+      handlers: { long: handler("long"), short: handler("short") },
+    });
+    assert.deepEqual(seen, {
+      long: { deadline: 46_000, left: 7 },
+      short: { deadline: 21_000, left: 7 },
+    });
+    assert.equal(leases[0], 75, "the lease outlives the longest timeout");
+  });
+});
+
+describe("per-invocation request budget", () => {
+  test("counts every fetch after the counter is installed once, per budget", async () => {
+    const { installSubrequestCounter, startSubrequestBudget } =
+      await import("./invocation-budget.ts");
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("ok")) as typeof fetch;
+    try {
+      installSubrequestCounter();
+      installSubrequestCounter(); // idempotent: a second install does not count twice
+      const budget = startSubrequestBudget(50);
+      await fetch("https://example.test/a");
+      await fetch("https://example.test/b");
+      assert.equal(budget.left(), 48);
+      const next = startSubrequestBudget(50);
+      await fetch("https://example.test/c");
+      assert.equal(next.left(), 49, "a new invocation starts from its own count");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
 });
 
 describe("scheduled tick", () => {

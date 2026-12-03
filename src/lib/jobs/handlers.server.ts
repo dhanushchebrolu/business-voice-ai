@@ -38,6 +38,15 @@ import { staleWebhookClaims, WEBHOOK_MAX_ATTEMPTS } from "../telephony/webhook-c
 // shortcut: caps throughput at a few dials a minute; give dispatch its own job timeout before large campaigns.
 export const CAMPAIGN_DISPATCH_CLAIM_WINDOW_MS = 3_000;
 
+/** Time and Worker requests the provisioning sweep's number pass and agent build need to start. */
+export const NUMBERS_MIN_MS = 8_000;
+export const NUMBERS_MIN_SUBREQUESTS = 40;
+// shortcut: a build cut off at the deadline is redone from Sarvam's state next tick (the
+// builder is re-entrant); give it its own job and lease if builds keep exceeding the budget.
+export const AGENT_BUILD_MIN_MS = 25_000;
+/** 17 Sarvam call sites (several per tool, six tools) plus its database reads and writes. */
+export const AGENT_BUILD_MIN_SUBREQUESTS = 150;
+
 /** Outbound dialling is opt-in: only an explicit "true" turns campaign dispatch on. */
 export function campaignDispatchEnabled(): boolean {
   return process.env["CAMPAIGN_DISPATCH_ENABLED"]?.trim().toLowerCase() === "true";
@@ -268,20 +277,30 @@ export function buildJobHandlers(deps: HandlerDeps): Record<string, JobHandler> 
       return expire(now());
     },
 
-    "sweep.provisioning_retry": async () => {
+    "sweep.provisioning_retry": async (_job, ctx) => {
       const { sweepProvisioningRetries } = await import("../provisioning-runs.server.ts");
-      const swept = await sweepProvisioningRetries(supabaseAdmin, { now: now() });
+      const swept = await sweepProvisioningRetries(supabaseAdmin, {
+        now: now(),
+        ...(ctx ? { deadline: ctx.deadline, subrequestsLeft: ctx.subrequestsLeft } : {}),
+      });
+      // Each later pass starts only with the time and requests to finish; otherwise the next
+      // tick does it (both are safe to repeat).
+      const room = (ms: number, requests: number) =>
+        !ctx || (ctx.deadline - Date.now() >= ms && ctx.subrequestsLeft() >= requests);
+      const later = { skipped: "too little time or too few Worker requests left in this tick" };
       // Jobs now waiting on their agent are built in Sarvam (server-side builder); a failure
       // here is reported, never lost, and does not undo the sweep above.
       // Numbers and connections first (pool / purchase / Sarvam confirmation), then agents.
       const { autoPrepareNumbers } = await import("../number-automation.server.ts");
-      const numbers = await autoPrepareNumbers(supabaseAdmin).catch((e: Error) => ({
-        error: e.message,
-      }));
+      const numbers = room(NUMBERS_MIN_MS, NUMBERS_MIN_SUBREQUESTS)
+        ? await autoPrepareNumbers(supabaseAdmin).catch((e: Error) => ({ error: e.message }))
+        : later;
       const { autoBuildAgents } = await import("../sarvam-agent-builder.server.ts");
-      const agents = await autoBuildAgents(supabaseAdmin, { now: now() }).catch((e: Error) => ({
-        error: e.message,
-      }));
+      const agents = room(AGENT_BUILD_MIN_MS, AGENT_BUILD_MIN_SUBREQUESTS)
+        ? await autoBuildAgents(supabaseAdmin, { now: now() }).catch((e: Error) => ({
+            error: e.message,
+          }))
+        : later;
       return { ...swept, numbers, agents };
     },
 

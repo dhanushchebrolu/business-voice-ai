@@ -2,6 +2,8 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { runProvisioningPipeline } from "./provisioning-pipeline.server.ts";
 import {
+  MIN_ATTEMPT_SUBREQUESTS,
+  STALE_RUNNING_MS,
   runProvisioning,
   sweepProvisioningRetries,
   type RunProvisioningInput,
@@ -667,5 +669,104 @@ describe("the sweep continues only jobs a person started or retried under this r
       },
     });
     assert.deepEqual([tried, result.held], [[OTHER], 21]);
+  });
+});
+
+describe("an attempt the Worker could not finish is never started, and a stranded one recovers", () => {
+  /** A customer whose voice was just saved: the next sweep would resume the job. */
+  async function readyToResume() {
+    const { db, held } = untouched();
+    const h = harness(db);
+    await h.submit();
+    saveVoice(db, held.voice)();
+    return { db, h };
+  }
+  const snapshotOf = (db: World) =>
+    JSON.stringify([
+      job(db)["status"],
+      job(db)["attempts"],
+      job(db)["current_step"],
+      job(db)["diagnostics"],
+    ]);
+
+  test("too few Worker requests or too little job time left: nothing is claimed, the job is unchanged", async () => {
+    const { db, h } = await readyToResume();
+    const before = snapshotOf(db);
+    const at = T0 + 60_000;
+    const lowRequests = await sweepProvisioningRetries(db.client, {
+      now: new Date(at),
+      run: h.run,
+      subrequestsLeft: () => MIN_ATTEMPT_SUBREQUESTS - 1,
+    });
+    assert.deepEqual([lowRequests.processed, lowRequests.deferred], [0, 1]);
+    assert.equal(snapshotOf(db), before);
+
+    const lowTime = await sweepProvisioningRetries(db.client, {
+      now: new Date(at),
+      run: h.run,
+      clock: () => 1_000,
+      deadline: 1_000 + 9_999,
+    });
+    assert.deepEqual([lowTime.processed, lowTime.deferred], [0, 1]);
+    assert.equal(snapshotOf(db), before);
+
+    const enough = await sweepProvisioningRetries(db.client, {
+      now: new Date(at),
+      run: h.run,
+      clock: () => 1_000,
+      deadline: 1_000 + 45_000,
+      subrequestsLeft: () => MIN_ATTEMPT_SUBREQUESTS,
+    });
+    assert.deepEqual([enough.processed, enough.deferred], [1, 0]);
+    assert.equal(job(db)["current_step"], "waiting_for_number");
+  });
+
+  test("an attempt cut off after its claim is resumed once after the stale window, with nothing duplicated", async () => {
+    const { db, h } = await readyToResume();
+    assert.equal((await h.tick()).processed, 1);
+    assignNumber(db)();
+    // The Worker dies right after the next claim: the job says "running" and nothing else was written.
+    const claimedAt = T0 + 10 * 60_000;
+    const attempts = Number(job(db)["attempts"]);
+    Object.assign(job(db), {
+      status: "running",
+      attempts: attempts + 1,
+      updated_at: new Date(claimedAt).toISOString(),
+    });
+    let clock = claimedAt;
+    const run = (a: Admin, i: RunProvisioningInput) =>
+      runProvisioning(
+        a,
+        i,
+        (x, o, hh) => runProvisioningPipeline(x, o, h.mock.d, hh.onStep, hh),
+        () => new Date(clock),
+      );
+    const sweep = (at: number) => {
+      clock = at;
+      return sweepProvisioningRetries(db.client, { now: new Date(at), run });
+    };
+
+    const early = await sweep(claimedAt + STALE_RUNNING_MS - 60_000);
+    assert.equal(early.processed, 0, "a running attempt is not taken over inside the window");
+    assert.equal(job(db)["status"], "running");
+
+    const late = await sweep(claimedAt + STALE_RUNNING_MS + 60_000);
+    assert.deepEqual([late.stuck, late.processed], [1, 1]);
+    assert.equal(job(db)["status"], "waiting");
+    assert.equal(job(db)["current_step"], "waiting_for_connection");
+    assert.equal(job(db)["attempts"], attempts + 2);
+    assert.equal(
+      (job(db)["diagnostics"] as { retryStreak: number }).retryStreak,
+      0,
+      "a waiting result uses up no retry",
+    );
+    assert.equal(table(db, "provisioning_runs").length, 1, "the same job, never a second one");
+    assert.equal(
+      table(db, "phone_numbers").filter((n) => n["organization_id"] === ORG).length,
+      1,
+      "the one number stays assigned once",
+    );
+    assert.equal(h.mock.calls.create, 0, "no deployment before the steps that need one");
+    assert.equal((await sweep(claimedAt + STALE_RUNNING_MS + 120_000)).processed, 0);
   });
 });
