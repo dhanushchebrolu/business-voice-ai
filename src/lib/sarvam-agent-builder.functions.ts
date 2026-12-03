@@ -8,7 +8,15 @@ import { assertPlatformAdmin, writeAudit } from "@/lib/platform-admin.server";
  * customer's agent. No function here returns a Sarvam token or a customer credential.
  */
 
+/**
+ * Sarvam registers an https redirect only on loopback or when it allow-lists that exact URL
+ * (`invalid_redirect_uri` for https://clickai.in, 2026-12-03). Until it allow-lists ours, the
+ * sign-in returns to a loopback address that loads nothing: the admin pastes that address back
+ * and the server redeems the one-time code with its own PKCE verifier (RFC 8252 native flow).
+ */
+export const SARVAM_LOOPBACK_CALLBACK = "http://127.0.0.1:47291/clickai-sarvam-callback";
 const callbackUrl = () => {
+  if (process.env["SARVAM_OAUTH_CALLBACK_ALLOWLISTED"] !== "true") return SARVAM_LOOPBACK_CALLBACK;
   const base = process.env["TELEPHONY_WEBHOOK_BASE_URL"]?.replace(/\/+$/, "");
   if (!base) throw new Error("TELEPHONY_WEBHOOK_BASE_URL is not set.");
   return `${base}/api/public/integrations/sarvam/callback`;
@@ -29,10 +37,12 @@ export const startSarvamConnection = createServerFn({ method: "POST" })
     await assertPlatformAdmin(context.supabase, context.userId, "agents.write");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { startSarvamConnect } = await import("@/lib/sarvam-mcp.server");
-    return startSarvamConnect(supabaseAdmin, {
+    const redirectUri = callbackUrl();
+    const { authorizeUrl } = await startSarvamConnect(supabaseAdmin, {
       userId: context.userId,
-      redirectUri: callbackUrl(),
+      redirectUri,
     });
+    return { authorizeUrl, pasteBack: redirectUri === SARVAM_LOOPBACK_CALLBACK };
   });
 
 export const completeSarvamConnection = createServerFn({ method: "POST" })

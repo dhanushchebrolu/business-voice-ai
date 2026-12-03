@@ -13,6 +13,8 @@ import {
 } from "@/lib/sarvam-agent-builder.functions";
 import { ErrorState, LoadingState, SectionCard, StatusPill } from "@/components/app/primitives";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { sarvamReturnParams } from "@/lib/sarvam-return-address";
 
 type BuildResult = Awaited<ReturnType<typeof buildSarvamAgent>>;
 
@@ -60,6 +62,21 @@ export function SarvamAgentBuilderPanel() {
     refetchInterval: 30_000,
   });
   const [busy, setBusy] = useState<string | null>(null);
+  const [pasteBack, setPasteBack] = useState(false);
+  const [returned, setReturned] = useState("");
+  const finish = () => {
+    const r = sarvamReturnParams(returned);
+    if ("error" in r) return void toast.error(r.error);
+    complete({ data: r }).then(
+      () => {
+        setPasteBack(false);
+        setReturned("");
+        toast.success("Sarvam connected");
+        void queryClient.invalidateQueries({ queryKey: ["sarvam-connection"] });
+      },
+      (e) => toast.error(e instanceof Error ? e.message : "Sarvam sign-in failed"),
+    );
+  };
   const [results, setResults] = useState<Record<string, BuildResult & { at: string }>>({});
 
   // Back from Sarvam's sign-in: the callback put code and state in the fragment.
@@ -127,7 +144,11 @@ export function SarvamAgentBuilderPanel() {
               variant={c?.connected ? "outline" : "default"}
               onClick={() =>
                 start().then(
-                  (r) => window.location.assign(r.authorizeUrl),
+                  (r) => {
+                    if (!r.pasteBack) return window.location.assign(r.authorizeUrl);
+                    window.open(r.authorizeUrl, "_blank", "noopener");
+                    setPasteBack(true);
+                  },
                   (e) =>
                     toast.error(e instanceof Error ? e.message : "Could not start the sign-in"),
                 )
@@ -145,6 +166,28 @@ export function SarvamAgentBuilderPanel() {
               </Button>
             ) : null}
           </div>
+          {pasteBack ? (
+            <div className="space-y-2 rounded-md border p-3" data-testid="sarvam-paste-back">
+              <p>
+                Approve ClickAI in the Sarvam tab that just opened. Sarvam then sends that tab to a
+                page on this computer that does not load. Copy the whole address from its address
+                bar, paste it here and press "Finish connecting". The code in it works once and only
+                with this server.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  className="min-w-64 flex-1"
+                  value={returned}
+                  onChange={(e) => setReturned(e.target.value)}
+                  placeholder="http://127.0.0.1:47291/clickai-sarvam-callback?code=…"
+                  aria-label="Address after approving in Sarvam"
+                />
+                <Button size="sm" onClick={finish} disabled={!returned.trim()}>
+                  Finish connecting
+                </Button>
+              </div>
+            </div>
+          ) : null}
           {c?.lastError ? <p className="text-destructive">{c.lastError}</p> : null}
           {inbound.length === 0 ? (
             <p className="text-muted-foreground">No inbound agent is waiting to be built.</p>

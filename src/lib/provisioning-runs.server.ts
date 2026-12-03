@@ -528,9 +528,10 @@ export async function runProvisioning(
         // Keep an agent id reported by the operator until the version is registered.
         ...(agentRow?.sarvam_app_id ? { sarvam_agent_id: agentRow.sarvam_app_id } : {}),
         finished_at: terminal ? nowIso() : null,
+        // An attempt that got past the error (waiting or done) clears it; the events keep it.
         ...(kind === "failed" || kind === "retry"
           ? { last_error: sanitizeDiagnostic(f.note), last_error_at: nowIso() }
-          : {}),
+          : { last_error: null, last_error_at: null }),
       })
       .eq("id", runId)
       // A superseded attempt (reclaimed as stale) never overwrites the newer one.

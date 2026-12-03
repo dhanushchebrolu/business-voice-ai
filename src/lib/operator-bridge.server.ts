@@ -375,7 +375,7 @@ export async function listWorkOrders(admin: Admin, now: Date = new Date(), onlyR
             customerId: r.organization_id,
             customer: org?.name ?? "(unknown)",
             agentId: checkpointAgentId,
-            credentialName: `clickai-${agentName}`,
+            credentialName: agentName,
             agentRef: agentRef(role, agent.id),
             master: report?.master ?? null,
             waitingSince: report?.reportedAt ?? r.created_at,
@@ -488,7 +488,8 @@ export async function getWorkOrder(admin: Admin, runId: string, deps: WorkOrderD
     run.current_step === "waiting_for_tool_authentication"
       ? await reportedAgent(admin, run.organization_id, run.id)
       : null;
-  const credentialSecretName = `clickai-${agentName}`;
+  // The Sarvam secret carries the agent's own name: one per customer agent.
+  const credentialSecretName = agentName;
   return {
     workOrderId: run.id,
     status: "WAITING_FOR_AGENT_CREATION" as const,
@@ -616,7 +617,7 @@ async function outboundBuild(admin: Admin, runId: string, deps: WorkOrderDeps) {
 export async function getOutboundWorkOrder(admin: Admin, runId: string, deps: WorkOrderDeps) {
   const { run, agent, config, template, tools, ref } = await outboundBuild(admin, runId, deps);
   const agentName = customerAgentName(run.organization_id, agent.id, "outbound");
-  const credentialSecretName = `clickai-${agentName}`;
+  const credentialSecretName = agentName;
   const [{ data: org }, { data: cred, error }] = await Promise.all([
     admin.from("organizations").select("name").eq("id", run.organization_id).maybeSingle(),
     admin

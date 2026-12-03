@@ -71,7 +71,7 @@ put a credential in a plain header or any tool field instead (see
 When the builder reaches `waiting_for_console_credentials`, Admin → Provisioning → "Sarvam agent
 builder" shows, for that customer, without pressing anything:
 
-- the Sarvam agent id to open and the credential name to select (`clickai-<agent name>`);
+- the Sarvam agent id to open and the credential name to select (the agent's own name, `clickai-<org8>-<agent8>`);
 - the six tools, each marked "credential selected", "no credential yet", or "another credential:
   change it";
 - when ClickAI last checked.
