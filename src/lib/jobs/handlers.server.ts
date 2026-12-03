@@ -273,11 +273,16 @@ export function buildJobHandlers(deps: HandlerDeps): Record<string, JobHandler> 
       const swept = await sweepProvisioningRetries(supabaseAdmin, { now: now() });
       // Jobs now waiting on their agent are built in Sarvam (server-side builder); a failure
       // here is reported, never lost, and does not undo the sweep above.
+      // Numbers and connections first (pool / purchase / Sarvam confirmation), then agents.
+      const { autoPrepareNumbers } = await import("../number-automation.server.ts");
+      const numbers = await autoPrepareNumbers(supabaseAdmin).catch((e: Error) => ({
+        error: e.message,
+      }));
       const { autoBuildAgents } = await import("../sarvam-agent-builder.server.ts");
       const agents = await autoBuildAgents(supabaseAdmin, { now: now() }).catch((e: Error) => ({
         error: e.message,
       }));
-      return { ...swept, agents };
+      return { ...swept, numbers, agents };
     },
 
     "jobs.prune": async () => {

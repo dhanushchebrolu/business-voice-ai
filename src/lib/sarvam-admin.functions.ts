@@ -421,64 +421,12 @@ export const registerTelephonyConnection = createServerFn({ method: "POST" })
       .maybeSingle();
     if (!org) throw new Error("Client not found");
 
-    // One row per (org, provider) — an admin re-running this for an org
-    // that already has a sarvam connection updates it in place rather than
-    // accumulating duplicate rows.
-    const { data: existing } = await supabaseAdmin
-      .from("telephony_connections")
-      .select("id, provider_connection_id, label")
-      .eq("organization_id", data.orgId)
-      .eq("provider", "sarvam")
-      .maybeSingle();
-
-    let connectionRowId: string;
-    let oldValue: { provider_connection_id: string | null; label: string | null } | null = null;
-
-    if (existing) {
-      oldValue = { provider_connection_id: existing.provider_connection_id, label: existing.label };
-      const { error } = await supabaseAdmin
-        .from("telephony_connections")
-        .update({
-          provider_connection_id: data.providerConnectionId,
-          label: data.label ?? existing.label,
-          status: "connected",
-        })
-        .eq("id", existing.id);
-      if (error) {
-        if ((error as { code?: string }).code === "23505")
-          throw new Error("This Sarvam connection ID is already registered for this customer.");
-        throw error;
-      }
-      connectionRowId = existing.id;
-    } else {
-      const { data: row, error } = await supabaseAdmin
-        .from("telephony_connections")
-        .insert({
-          organization_id: data.orgId,
-          provider: "sarvam",
-          provider_connection_id: data.providerConnectionId,
-          label: data.label ?? null,
-          status: "connected",
-        })
-        .select("id")
-        .single();
-      if (error) {
-        if ((error as { code?: string }).code === "23505")
-          throw new Error("This Sarvam connection ID is already registered for this customer.");
-        throw error;
-      }
-      connectionRowId = row.id;
-    }
-
-    // Sarvam numbers assigned before the connection existed get it now (same org only).
-    const { error: linkError } = await supabaseAdmin
-      .from("phone_numbers")
-      .update({ connection_id: connectionRowId })
-      .eq("organization_id", data.orgId)
-      .eq("provider", "sarvam")
-      .is("connection_id", null)
-      .neq("status", "released");
-    if (linkError) throw linkError;
+    const { registerSarvamConnectionRow } = await import("@/lib/sarvam-connection-row.server");
+    const { connectionRowId, oldValue } = await registerSarvamConnectionRow(supabaseAdmin, {
+      orgId: data.orgId,
+      providerConnectionId: data.providerConnectionId,
+      label: data.label ?? null,
+    });
 
     await writeAudit(admin, {
       action: "SARVAM_CONNECTION_REGISTERED",
