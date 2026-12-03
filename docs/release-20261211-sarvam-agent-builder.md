@@ -48,6 +48,20 @@ connection store is not installed / not configured; nothing is built.
 7. An admin signs in: Admin → Provisioning → "Connect Sarvam". The status shows connected, with
    "renews automatically" when Sarvam issued a refresh token.
 
+## Optional settings (all off by default; each needs the owner's approval to turn on)
+
+None of these is needed for this release. Unset, the code behaves exactly as before.
+
+| Worker variable                                     | Turns on                                                                                                              | Unset                             |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `SARVAM_SHARED_CONNECTION_ID`                       | A paid customer's job registers the platform's shared Sarvam connection by itself                                     | An admin registers the connection |
+| `PROVISIONING_NUMBER_MODE` = `pool`                 | A free Sarvam number from the pool is assigned by itself                                                              | An admin assigns the number       |
+| `PROVISIONING_NUMBER_MODE` = `purchase`             | As `pool`; an empty pool buys one Vobiz number for a setup-fee customer (**spends money**, at most once per customer) | No purchase                       |
+| `RESEND_API_KEY` + `EMAIL_FROM` (secret + variable) | The "your AI receptionist is live" email to the workspace owners, with the in-app notice                              | In-app notice only                |
+
+Number confirmation runs whenever Sarvam is connected. It checks the number with Sarvam and
+onboards it on the connection only if the provider account already holds it.
+
 ## Rollback
 
 - Code: the runbook's recovery (S1, then S0). The store tables can stay; old code ignores them.
