@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { runProvisioningPipeline } from "./provisioning-pipeline.server.ts";
 import { runProvisioning } from "./provisioning-runs.server.ts";
 import { listWorkOrders, type WorkOrderDeps } from "./operator-bridge.server.ts";
-import { buildCustomerAgent, latestAgentBuilds } from "./sarvam-agent-builder.server.ts";
+import {
+  SET_TOOLS_RETRIES,
+  buildCustomerAgent,
+  latestAgentBuilds,
+} from "./sarvam-agent-builder.server.ts";
 import {
   SarvamMcpError,
   decryptTokens,
@@ -300,6 +304,93 @@ describe("buildCustomerAgent: the one-button path", () => {
     });
     assert.notEqual(r.outcome, "failed", JSON.stringify(r.steps));
     assert.equal(dropped, 2, "sent once more");
+  });
+
+  test("Sarvam ignores the switch-off in a combined set_tools (live 2026-12-03): it is sent again on its own and read back", async () => {
+    const { sarvam, build } = await setup();
+    sarvam.quirks.toolsCreatedOn = true;
+    sarvam.quirks.ignoreDisableWithEnable = true;
+    // This customer takes no bookings (like VAA-000005): the booking tools are switched off.
+    const off = ["book_appointment", "check_availability"];
+
+    const r = await build();
+    assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
+    const a = sarvam.agents[0]!;
+    assert.deepEqual(
+      a.tools
+        .filter((t) => t.enabled)
+        .map((t) => t.name)
+        .sort(),
+      CLICKAI_TOOL_NAMES.filter((n) => !off.includes(n)).sort(),
+      "each of the six on or off as the work order says",
+    );
+    const disableOnly = writes(sarvam, "agents").filter((c) => {
+      const p = c.args["params"] as { enable?: string[]; disable?: string[] };
+      return c.args["operation"] === "set_tools" && !p.enable && p.disable;
+    });
+    assert.deepEqual(
+      ((disableOnly[0]!.args["params"] as { disable: string[] }).disable ?? []).sort(),
+      off.sort(),
+    );
+    assert.equal(r.steps.find((s) => s.key === "readback")?.status, "done");
+    assert.equal(sarvam.agents.length, 1);
+    assert.equal(a.tools.length, 6);
+  });
+
+  test("a switch-off Sarvam keeps ignoring fails the build, commits nothing, and a later build finishes the same agent", async () => {
+    const { sarvam, build } = await setup();
+    sarvam.quirks.toolsCreatedOn = true;
+    sarvam.quirks.ignoreDisable = 1 + SET_TOOLS_RETRIES; // the first call and every retry
+    const r = await build();
+    assert.equal(r.outcome, "failed");
+    assert.match(r.nextAction!, /still on: .*book_appointment/);
+    assert.equal(sarvam.agents[0]!.versions.length, 0, "nothing committed");
+    assert.ok(!r.steps.some((s) => s.key === "prompt"), "stops before the prompt");
+
+    const tools = writes(sarvam, "configure_app_tool").length;
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    const again = await build(); // Sarvam applies switch-offs again
+    assert.equal(again.outcome, "registered", JSON.stringify(again.steps));
+    assert.equal(sarvam.agents.length, 1, "same agent");
+    assert.equal(sarvam.agents[0]!.tools.length, 6, "no tool duplicated");
+    assert.equal(writes(sarvam, "configure_app_tool").length, tools, "tools not rewritten");
+    const frozen = sarvam.agents[0]!.versions[0]!.tools;
+    assert.deepEqual(
+      frozen
+        .filter((t) => t.enabled)
+        .map((t) => t.name)
+        .sort(),
+      sarvam.agents[0]!.tools.filter((t) => t.enabled)
+        .map((t) => t.name)
+        .sort(),
+    );
+    assert.ok(
+      frozen.some((t) => !t.enabled),
+      "the committed version keeps its switch-offs",
+    );
+  });
+
+  test("a tool switched back on after the read-back is never committed", async () => {
+    const { sarvam, build } = await setup();
+    await build();
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    // Third state read of this build is the last check before the commit: switch a tool on first.
+    let reads = 0;
+    sarvam.hooks.beforeCall = (tool, args) => {
+      const p = (args["params"] ?? {}) as { include?: string[] };
+      if (tool === "agents" && args["operation"] === "get" && p.include?.includes("config"))
+        if (++reads === 3)
+          sarvam.agents[0]!.tools.find((t) => t.name === "book_appointment")!.enabled = true;
+    };
+    const r = await build();
+    assert.equal(reads, 3);
+    assert.equal(r.outcome, "failed", JSON.stringify(r.steps));
+    assert.match(r.steps.find((s) => s.key === "commit")!.detail, /book_appointment/);
+    assert.equal(sarvam.agents[0]!.versions.length, 0, "not committed");
+    assert.equal(
+      writes(sarvam, "agents").filter((c) => c.args["operation"] === "commit").length,
+      0,
+    );
   });
 
   test("the cloned prompt is replaced when the work order says so (entities decoded before comparing)", async () => {

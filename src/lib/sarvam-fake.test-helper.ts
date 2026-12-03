@@ -29,6 +29,13 @@ export function fakeSarvam() {
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
   let n = 0;
   const hooks: { beforeCall?: (tool: string, args: Record<string, unknown>) => void } = {};
+  /**
+   * Sarvam behaviour seen live, off unless a test turns it on:
+   * - toolsCreatedOn: a new tool is listed on the state at once (as on the 2026-12-03 clone);
+   * - ignoreDisableWithEnable: a set_tools carrying enable AND disable applies only the enable;
+   * - ignoreDisable: the next N set_tools calls answer but leave every disable unapplied.
+   */
+  const quirks = { toolsCreatedOn: false, ignoreDisableWithEnable: false, ignoreDisable: 0 };
   const agent = (id: unknown) => {
     const a = agents.find((x) => x.app_id === id);
     if (!a) throw new SarvamMcpError("agent not found", 404, false, "not_found");
@@ -140,7 +147,7 @@ export function fakeSarvam() {
           id: `tool-${++n}`,
           name: String(args["name"]),
           tool_type: String(args["tool_type"]),
-          enabled: false,
+          enabled: quirks.toolsCreatedOn,
           connector_config: cfg,
         };
         a.tools.push(t);
@@ -157,11 +164,17 @@ export function fakeSarvam() {
           return { id: "Master-agent", variables: copy(masterVariables) };
         const a = agent(args["id"]);
         if (op === "set_tools") {
+          const enable = (p["enable"] as string[]) ?? [];
+          const disable = (p["disable"] as string[]) ?? [];
+          const skipDisable =
+            (quirks.ignoreDisableWithEnable && enable.length > 0) ||
+            (disable.length > 0 && quirks.ignoreDisable > 0 && quirks.ignoreDisable-- > 0);
           for (const t of a.tools) {
-            if (((p["enable"] as string[]) ?? []).includes(t.name)) t.enabled = true;
-            if (((p["disable"] as string[]) ?? []).includes(t.name)) t.enabled = false;
+            if (enable.includes(t.name)) t.enabled = true;
+            if (!skipDisable && disable.includes(t.name)) t.enabled = false;
           }
-          return { ok: true };
+          // Answers as if all applied, like Sarvam.
+          return { enabled: enable, disabled: disable, changed: ["tools"] };
         }
         if (op === "commit") {
           const v = a.versions.length + 1;
@@ -195,7 +208,8 @@ export function fakeSarvam() {
                         initial_state_name: "start",
                         states: {
                           start: {
-                            tool_names: a.tools
+                            // A committed version keeps the switches it was committed with.
+                            tool_names: (v ? v.tools : a.tools)
                               .filter((t: { enabled: boolean }) => t.enabled)
                               .map((t: { name: string }) => t.name),
                           },
@@ -233,5 +247,5 @@ export function fakeSarvam() {
       if (!only || only.includes(t.name))
         t.connector_config["auth"] = { type: "bearer", token: { secret_id: secretId } };
   };
-  return { mcp, agents, secrets, calls, selectInConsole, hooks };
+  return { mcp, agents, secrets, calls, selectInConsole, hooks, quirks };
 }

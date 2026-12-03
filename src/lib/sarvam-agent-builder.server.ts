@@ -84,6 +84,9 @@ interface StoredTool {
   };
 }
 
+/** Extra set_tools rounds (each read back) for switches Sarvam answered without applying. */
+export const SET_TOOLS_RETRIES = 3;
+
 const decodeEntities = (s: string) =>
   s
     .replace(/&lt;/g, "<")
@@ -370,11 +373,11 @@ export async function buildCustomerAgent(
     }
     const enable = order.tools.filter((t) => t.enabled).map((t) => t.name);
     const disable = order.tools.filter((t) => !t.enabled).map((t) => t.name);
-    const stateTools = async () => {
+    const stateTools = async (appVersion?: number) => {
       const c = (await mcp.call("agents", {
         operation: "get",
         id: agentId,
-        params: { include: ["config"] },
+        params: { include: ["config"], ...(appVersion ? { app_version: appVersion } : {}) },
       })) as {
         config?: {
           llm_config?: {
@@ -389,24 +392,35 @@ export async function buildCustomerAgent(
       return ac?.states?.[ac.initial_state_name ?? "start"]?.tool_names ?? [];
     };
     await mcp.call("agents", { operation: "set_tools", id: agentId, params: { enable, disable } });
-    // The live run saw set_tools answer while the state still lacked a tool: read the state
-    // back and send the missing ones once more before the prompt depends on them.
+    // Sarvam has answered set_tools without applying it, both halves seen live 2026-12-03: a tool
+    // to switch on still missing from the state, and (with enable in the same call) every tool to
+    // switch off still listed. Read the state back after each try and send what did not take,
+    // on and off as separate calls. By name only: nothing is created, so retrying is harmless.
     let listed = await stateTools();
     let missing = enable.filter((n) => !listed.includes(n));
-    if (missing.length) {
-      await mcp.call("agents", {
-        operation: "set_tools",
-        id: agentId,
-        params: { enable: missing },
-      });
+    let lingering = disable.filter((n) => listed.includes(n));
+    for (let i = 0; i < SET_TOOLS_RETRIES && (missing.length || lingering.length); i++) {
+      if (missing.length)
+        await mcp.call("agents", {
+          operation: "set_tools",
+          id: agentId,
+          params: { enable: missing },
+        });
+      if (lingering.length)
+        await mcp.call("agents", {
+          operation: "set_tools",
+          id: agentId,
+          params: { disable: lingering },
+        });
       listed = await stateTools();
       missing = enable.filter((n) => !listed.includes(n));
-      if (missing.length)
-        return finish(
-          "failed",
-          `Sarvam did not put ${missing.join(", ")} on the agent's state. Turn them on in the Sarvam console, then build again.`,
-        );
+      lingering = disable.filter((n) => listed.includes(n));
     }
+    if (missing.length || lingering.length)
+      return finish(
+        "failed",
+        `Sarvam did not apply the tool switches${missing.length ? `; still off: ${missing.join(", ")}` : ""}${lingering.length ? `; still on: ${lingering.join(", ")}` : ""}. Set them in the Sarvam console, then build again.`,
+      );
     step(
       "tools",
       changed.length ? "done" : "skipped",
@@ -511,6 +525,20 @@ export async function buildCustomerAgent(
       }
       step("credentials", "done", `all six tools use ${secret!.name}`);
 
+      // The draft may have changed since the read-back (the console step is a person's): never
+      // commit unless each tool is still on or off as the work order says.
+      const switchedWrong = (on: string[]) =>
+        order.tools.filter((spec) => on.includes(spec.name) !== spec.enabled).map((t) => t.name);
+      const draftWrong = switchedWrong(await stateTools());
+      if (draftWrong.length) {
+        step(
+          "commit",
+          "failed",
+          `not committed: switched on or off against the work order: ${draftWrong.join(", ")}`,
+        );
+        return await finish("failed", "Build again; it switches the tools as the work order says.");
+      }
+
       // Commit, then check the frozen version.
       const committed = (await mcp.call("agents", { operation: "commit", id: agentId })) as {
         app_version?: number;
@@ -537,11 +565,13 @@ export async function buildCustomerAgent(
       }
       step("commit", "done", `committed version ${version}`);
       const frozen = await readTools(version);
+      const frozenOn = await stateTools(version);
       const evidence = order.tools.map((spec) => {
         const t = frozen.find((x) => x.name === spec.name);
         const ok =
           t &&
           !toolDiffers(t, spec, order.agentRef) &&
+          frozenOn.includes(spec.name) === spec.enabled &&
           t.connector_config?.auth?.token?.secret_id === secret!.id;
         return {
           name: spec.name,
