@@ -104,8 +104,9 @@ function harness(db: World, over: Parameters<typeof deps>[1] = {}) {
 }
 
 /* The people's steps, as the real actions write them. */
+/** An admin's save: one row per agent, replacing any (the defaults provisioning saved). */
 const saveVoice = (db: World, held: Row) => () =>
-  table(db, "agent_voice_language_settings").push({
+  table(db, "agent_voice_language_settings").splice(0, Infinity, {
     ...held,
     status: "pending",
     applied_sarvam_app_id: null,
@@ -158,9 +159,11 @@ describe("a new customer goes from submission to live and complete without one R
     const { db, held } = untouched();
     const h = harness(db);
     await h.submit();
-    assert.equal(job(db)["current_step"], "waiting_for_voice_language");
+    // No voice step: provisioning saved every supported language itself (2026-12-04).
+    assert.equal(job(db)["current_step"], "waiting_for_number");
+    assert.equal(voice(db)["auto_language_switch"], true);
+    assert.equal((voice(db)["allowed_languages"] as string[]).length, 12);
 
-    await h.step("voice saved", saveVoice(db, held.voice), "waiting_for_number");
     await h.step("number assigned", assignNumber(db), "waiting_for_connection");
     await h.step(
       "connection registered",
@@ -294,12 +297,12 @@ describe("what never resumes a job", () => {
       assert.equal(h.mock.calls.create, 0);
     });
 
-  test("a job started by the verified setup-fee payment continues when the admin saves the voice", async () => {
-    const { db, held } = untouched();
+  test("a job started by the verified setup-fee payment needs no voice step and continues when the number is assigned", async () => {
+    const { db } = untouched();
     const h = harness(db);
     await h.run(db.client, { organizationId: ORG, trigger: "setup_fee" });
-    assert.equal(job(db)["current_step"], "waiting_for_voice_language");
-    await h.step("voice saved", saveVoice(db, held.voice), "waiting_for_number");
+    assert.equal(job(db)["current_step"], "waiting_for_number");
+    await h.step("number assigned", assignNumber(db), "waiting_for_connection");
   });
 
   test("writes by calls and by the job itself, and other customers' changes", async () => {

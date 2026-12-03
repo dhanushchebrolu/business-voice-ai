@@ -67,6 +67,11 @@ export interface OrchestrateHooks {
   onStep: (key: JobStepKey) => Promise<void>;
   /** Nobody asked for this attempt (the sweep): a live number gets no provider call. */
   unattended: boolean;
+  /**
+   * The pipeline wrote a fact the sweep watches (the default voice and languages it saves for a
+   * new customer): the job's change mark is taken again, so its own write is never news to it.
+   */
+  afterOwnWrite?: () => Promise<void>;
 }
 type Orchestrate = (
   admin: Admin,
@@ -571,7 +576,13 @@ export async function runProvisioning(
   let result: ProvisionOrganizationResult;
   try {
     seenChange = (await changeMarks(admin, [input.organizationId])).get(input.organizationId);
-    result = await orchestrate(admin, input.organizationId, { onStep, unattended });
+    result = await orchestrate(admin, input.organizationId, {
+      onStep,
+      unattended,
+      afterOwnWrite: async () => {
+        seenChange = (await changeMarks(admin, [input.organizationId])).get(input.organizationId);
+      },
+    });
   } catch (err) {
     if (err instanceof Superseded)
       return { runId, claimed: false, status: "running", result: null };

@@ -45,5 +45,40 @@
     "e66d4f98943f93c9c5181dcc DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261211090000'",
     "df29266098785e546c965eb4 DO $check$BEGIN IF NOT (to_regclass('public.sarvam_mcp_connections') IS NULL AND to_regcla",
     "2940663face06044ef830c1b SELECT json_build_object( 'rolled_back', '20261211090000', 'latest_migration', (SELECT max"
+  ],
+  "supabase/migrations/20261212090000_voice_language_all_languages.sql": [
+    "a0efd6b65abc1d0518bd1feb ALTER TABLE public.agent_voice_language_settings DROP CONSTRAINT IF EXISTS agent_voice_lan",
+    "499f093d1c026042e6e7302d ALTER TABLE public.agent_voice_language_settings ADD CONSTRAINT agent_voice_language_polic"
+  ],
+  "docs/production-rollback-20261212090000-voice-language-all-languages.sql": [
+    "a0efd6b65abc1d0518bd1feb ALTER TABLE public.agent_voice_language_settings DROP CONSTRAINT IF EXISTS agent_voice_lan",
+    "148e7c3a3ec2849468a4b6bc ALTER TABLE public.agent_voice_language_settings ADD CONSTRAINT agent_voice_language_polic"
+  ],
+  "docs/gate-outbound-execute-20261212090000.sql": [
+    "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
+    "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
+    "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
+    "5e444bcb6007a14ebab5e302 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "a0efd6b65abc1d0518bd1feb ALTER TABLE public.agent_voice_language_settings DROP CONSTRAINT IF EXISTS agent_voice_lan",
+    "499f093d1c026042e6e7302d ALTER TABLE public.agent_voice_language_settings ADD CONSTRAINT agent_voice_language_polic",
+    "353bb745ba01e7bc302423bb INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "25ecee093012d74fdf887727 DO $check$BEGIN IF NOT ((SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conreli",
+    "7a7657ca9e37c0eb9f2a9fc8 SELECT json_build_object( 'applied', '20261212090000', 'system_identifier', (SELECT system"
+  ],
+  "docs/gate-outbound-verify-20261212090000.sql": [
+    "4446d71319685acdbe42439f begin transaction read only",
+    "09bab14181d238cd17b61195 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "da25480fb483e6ce3d30f1a1 rollback"
+  ],
+  "docs/gate-outbound-rollback-20261212090000.sql": [
+    "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
+    "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
+    "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
+    "8796fe2879c0dded79389fdc DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "a0efd6b65abc1d0518bd1feb ALTER TABLE public.agent_voice_language_settings DROP CONSTRAINT IF EXISTS agent_voice_lan",
+    "148e7c3a3ec2849468a4b6bc ALTER TABLE public.agent_voice_language_settings ADD CONSTRAINT agent_voice_language_polic",
+    "4183405077c0d298213fbffd DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261212090000'",
+    "1675a4fb5cc66e0e71dff73c DO $check$BEGIN IF NOT ((SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conreli",
+    "68c8553d219c0ad054d5208b SELECT json_build_object( 'rolled_back', '20261212090000', 'latest_migration', (SELECT max"
   ]
 }

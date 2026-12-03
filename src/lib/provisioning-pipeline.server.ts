@@ -19,6 +19,10 @@ import {
 } from "./sarvam-resume-guard.server.ts";
 import { holdOf } from "./number-line-state.ts";
 import { DEFAULT_MASTER_AGENT_APP_ID } from "./sarvam-agent-tools-spec.ts";
+import {
+  defaultVoiceLanguageSettings,
+  validateVoiceLanguageSettings,
+} from "./sarvam-voice-catalog.ts";
 import type { EnsureAgentContext, EnsureAgentOutcome } from "./sarvam-agent-provisioner.server.ts";
 import { acquireDeploymentLock, type DeploymentLock } from "./sarvam-deployment-lock.server.ts";
 
@@ -313,8 +317,8 @@ export async function runProvisioningPipeline(
   depsIn?: PipelineDeps,
   /** Reports the step the run is on (persisted by provisioning-runs.server.ts for real progress). */
   onStep?: (key: JobStepKey) => Promise<void> | void,
-  /** unattended: the sweep's run, with nobody watching. */
-  options: { unattended?: boolean } = {},
+  /** unattended: the sweep's run, with nobody watching. afterOwnWrite: see OrchestrateHooks. */
+  options: { unattended?: boolean; afterOwnWrite?: () => Promise<void> } = {},
 ): Promise<PipelineResult> {
   const holding: { lock?: DeploymentLock } = {};
   let result: PipelineResult;
@@ -347,7 +351,7 @@ async function pipelineSteps(
   holding: { lock?: DeploymentLock },
   depsIn: PipelineDeps | undefined,
   onStep: ((key: JobStepKey) => Promise<void> | void) | undefined,
-  options: { unattended?: boolean },
+  options: { unattended?: boolean; afterOwnWrite?: () => Promise<void> },
 ): Promise<PipelineResult> {
   const step = async (key: JobStepKey) => {
     await onStep?.(key);
@@ -403,7 +407,7 @@ async function pipelineSteps(
   const { data: agent, error: agentError } = await admin
     .from("agent_configs")
     .select(
-      "id, organization_id, business_id, sarvam_app_id, sarvam_app_version, sarvam_outbound_app_id, sarvam_outbound_app_version, sarvam_outbound_ready_app_id, sarvam_outbound_ready_version",
+      "id, organization_id, business_id, sarvam_app_id, sarvam_app_version, sarvam_outbound_app_id, sarvam_outbound_app_version, sarvam_outbound_ready_app_id, sarvam_outbound_ready_version, primary_language",
     )
     .eq("organization_id", organizationId)
     .maybeSingle();
@@ -423,14 +427,39 @@ async function pipelineSteps(
       "the business category is missing; choose it in your business profile.",
     );
 
-  const { data: voiceLanguage, error: vlError } = await admin
-    .from("agent_voice_language_settings")
-    .select(
-      "organization_id, default_language, allowed_languages, auto_language_switch, sarvam_voice_internal_id, status, applied_sarvam_app_id, applied_sarvam_app_version",
-    )
-    .eq("agent_config_id", agent.id)
-    .maybeSingle();
+  const readVoiceLanguage = () =>
+    admin
+      .from("agent_voice_language_settings")
+      .select(
+        "organization_id, default_language, allowed_languages, auto_language_switch, sarvam_voice_internal_id, status, applied_sarvam_app_id, applied_sarvam_app_version",
+      )
+      .eq("agent_config_id", agent.id)
+      .maybeSingle();
+  let { data: voiceLanguage, error: vlError } = await readVoiceLanguage();
   if (vlError) throw vlError;
+  // A new customer (no Sarvam agent registered yet) with no voice and languages chosen gets the
+  // platform defaults (every supported language, automatic switching on), so no admin step is
+  // needed. Never overwrites a saved choice (a row saved meanwhile wins: unique per agent), and
+  // never writes for a customer who already has an agent: that is remediation, an admin's call.
+  if (!voiceLanguage && !agent.sarvam_app_id) {
+    const d = validateVoiceLanguageSettings(
+      defaultVoiceLanguageSettings(agent.primary_language ?? null),
+    );
+    const { error: insertError } = await admin.from("agent_voice_language_settings").insert({
+      organization_id: organizationId,
+      agent_config_id: agent.id,
+      default_language: d.defaultLanguage,
+      allowed_languages: d.allowedLanguages,
+      auto_language_switch: d.autoLanguageSwitch,
+      sarvam_voice_internal_id: d.voice.internalId,
+      sarvam_voice_name: d.voice.name,
+      status: "pending",
+    });
+    if (insertError && (insertError as { code?: string }).code !== "23505") throw insertError;
+    if (!insertError) await options.afterOwnWrite?.();
+    ({ data: voiceLanguage, error: vlError } = await readVoiceLanguage());
+    if (vlError) throw vlError;
+  }
   if (voiceLanguage && voiceLanguage.organization_id !== organizationId)
     return done(
       3,

@@ -27,6 +27,7 @@ import {
 import { CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
 import { ORG, snapshot, world, deps, operatorAuth } from "./provisioning-test-world.test-helper.ts";
 import { fakeSarvam } from "./sarvam-fake.test-helper.ts";
+import { NO_SWITCH_TOOL_TARGET, SARVAM_LANGUAGE_NAMES } from "./sarvam-voice-catalog.ts";
 
 /**
  * The server-side agent builder against an in-memory Sarvam (agents, tools, secrets,
@@ -39,13 +40,16 @@ const USER = "00000000-0000-0000-0000-0000000000bb";
 const MASTER = "Master-agent";
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
-function waitingWorld() {
+function waitingWorld(opts: { noVoiceLanguage?: boolean } = {}) {
   const db = world({ appId: null });
-  Object.assign(db.tables["agent_voice_language_settings"]![0]!, {
-    status: "draft",
-    applied_sarvam_app_id: null,
-    applied_sarvam_app_version: null,
-  });
+  // A brand-new customer: nobody chose voice or languages (provisioning picks the defaults).
+  if (opts.noVoiceLanguage) db.tables["agent_voice_language_settings"] = [];
+  else
+    Object.assign(db.tables["agent_voice_language_settings"]![0]!, {
+      status: "draft",
+      applied_sarvam_app_id: null,
+      applied_sarvam_app_version: null,
+    });
   db.tables["agent_configs"]![0]!["sarvam_app_version"] = null;
   return db;
 }
@@ -66,8 +70,8 @@ function bridgeDeps(db: World): WorkOrderDeps {
   };
 }
 
-async function setup() {
-  const db = waitingWorld();
+async function setup(opts: { noVoiceLanguage?: boolean } = {}) {
+  const db = waitingWorld(opts);
   await runProvisioning(
     db.client,
     { organizationId: ORG, trigger: "customer_activate" },
@@ -412,16 +416,17 @@ describe("buildCustomerAgent: the one-button path", () => {
     const { sarvam, build } = await setup();
     await build();
     sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
-    // Third state read of this build is the last check before the commit: switch a tool on first.
+    // Fourth config read of this build (after the language read-back and two state reads) is the
+    // last switch check before the commit: switch a tool on first.
     let reads = 0;
     sarvam.hooks.beforeCall = (tool, args) => {
       const p = (args["params"] ?? {}) as { include?: string[] };
       if (tool === "agents" && args["operation"] === "get" && p.include?.includes("config"))
-        if (++reads === 3)
+        if (++reads === 4)
           sarvam.agents[0]!.tools.find((t) => t.name === "book_appointment")!.enabled = true;
     };
     const r = await build();
-    assert.equal(reads, 3);
+    assert.ok(reads >= 4);
     assert.equal(r.outcome, "failed", JSON.stringify(r.steps));
     assert.match(r.steps.find((s) => s.key === "commit")!.detail, /book_appointment/);
     assert.equal(sarvam.agents[0]!.versions.length, 0, "not committed");
@@ -555,5 +560,210 @@ describe("Sarvam MCP client", () => {
       sarvamAccessToken(admin),
       (e: SarvamMcpError) => e.status === 401 && e.code === "not_installed",
     );
+  });
+});
+
+describe("multilingual provisioning (2026-12-04): every supported language, no admin step", () => {
+  const ALL = [...SARVAM_LANGUAGE_NAMES].sort();
+  const SWITCH = SARVAM_LANGUAGE_NAMES.filter((l) => !NO_SWITCH_TOOL_TARGET.includes(l)).sort();
+  type LangConfig = {
+    language_config: {
+      initial_language_name: string;
+      supported_languages: string[];
+      lid_supported_languages: string[];
+      enable_language_identification: boolean;
+    };
+    llm_config: { agent_config: { supported_languages: string[]; enable_lid: boolean } };
+    tool_runner_parameters: {
+      parameters: { change_output_language: { allowed_languages: string[] } };
+    };
+    text_to_speech_config: { internal_id: string };
+  };
+  const languagesOf = (c: LangConfig) => ({
+    supported: [...c.language_config.supported_languages].sort(),
+    detected: [...c.language_config.lid_supported_languages].sort(),
+    detection: c.language_config.enable_language_identification,
+    llm: [...c.llm_config.agent_config.supported_languages].sort(),
+    lid: c.llm_config.agent_config.enable_lid,
+    switchTargets: [
+      ...c.tool_runner_parameters.parameters.change_output_language.allowed_languages,
+    ].sort(),
+  });
+  const expected = {
+    supported: ALL,
+    detected: ALL,
+    detection: true,
+    llm: ALL,
+    lid: true,
+    switchTargets: SWITCH,
+  };
+  const readConfig = async (s: ReturnType<typeof fakeSarvam>, version?: number) =>
+    (
+      (await s.mcp.call("agents", {
+        operation: "get",
+        id: s.agents[0]!.app_id,
+        params: { include: ["config"], ...(version ? { app_version: version } : {}) },
+      })) as { config: LangConfig }
+    ).config;
+
+  test("a new customer with nothing chosen gets every language and automatic switching, saved once", async () => {
+    const { db } = await setup({ noVoiceLanguage: true });
+    const rows = db.tables["agent_voice_language_settings"]!;
+    assert.equal(rows.length, 1);
+    const row = rows[0]!;
+    assert.deepEqual([...(row["allowed_languages"] as string[])].sort(), ALL);
+    assert.equal(row["auto_language_switch"], true);
+    assert.equal(row["default_language"], "English", "the customer's main language (en-IN)");
+    assert.equal(row["status"], "pending");
+    // Provisioning went on to the agent; it did not stop for an admin to set languages.
+    assert.notEqual(
+      db.tables["provisioning_runs"]![0]!["current_step"],
+      "waiting_for_voice_language",
+    );
+    assert.equal((await listWorkOrders(db.client)).length, 1);
+    // A retry neither adds a second row nor changes the first.
+    await runProvisioning(
+      db.client,
+      { organizationId: ORG, trigger: "admin_retry", force: true },
+      (a, o, h) => runProvisioningPipeline(a, o, pipeline(db).d, h.onStep),
+      () => NOW,
+    );
+    assert.equal(db.tables["agent_voice_language_settings"]!.length, 1);
+  });
+
+  test("the languages survive the clone, the commit and the registration (read back from Sarvam)", async () => {
+    const { db, sarvam, build } = await setup({ noVoiceLanguage: true });
+    await build();
+    assert.deepEqual(languagesOf(await readConfig(sarvam)), expected, "draft after the clone");
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    const r = await build();
+    assert.equal(r.outcome, "registered", JSON.stringify(r.steps));
+    assert.deepEqual(languagesOf(await readConfig(sarvam, 1)), expected, "committed v1");
+    assert.match(r.steps.find((s) => s.key === "verify")!.detail, /voice and languages correct/);
+    const vl = db.tables["agent_voice_language_settings"]![0]!;
+    assert.equal(vl["status"], "applied");
+    assert.equal(vl["applied_sarvam_app_id"], sarvam.agents[0]!.app_id);
+    assert.equal(vl["applied_sarvam_app_version"], 1);
+  });
+
+  test("a language write Sarvam ignores is sent again and read back; the build still finishes", async () => {
+    const { sarvam, build } = await setup({ noVoiceLanguage: true });
+    sarvam.quirks.ignoreConfig = 2; // the clone overlay is applied; the next two writes are not
+    sarvam.hooks.beforeCall = (tool, args) => {
+      // Simulate a master-language draft: undo the clone's overlay once, before the first write.
+      if (tool === "configure_agent" && args["agent_id"] && !undone) {
+        undone = true;
+        sarvam.agents[0]!.config["language_config"] = {
+          initial_language_name: "English",
+          supported_languages: ["English", "Hindi"],
+          lid_supported_languages: ["English", "Hindi"],
+          enable_language_identification: true,
+        };
+      }
+    };
+    let undone = false;
+    const r = await build();
+    assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
+    const lang = writes(sarvam, "configure_agent").filter(
+      (c) => c.args["agent_id"] && c.args["config"],
+    );
+    assert.equal(lang.length, 3, "two ignored writes, then one that took");
+    assert.deepEqual(languagesOf(await readConfig(sarvam)), expected);
+  });
+
+  test("languages Sarvam never keeps fail the build before any commit; a later build reuses the same agent", async () => {
+    const { sarvam, build } = await setup({ noVoiceLanguage: true });
+    let undone = false;
+    sarvam.hooks.beforeCall = (tool, args) => {
+      if (tool === "configure_agent" && args["agent_id"] && !undone) {
+        undone = true;
+        sarvam.quirks.ignoreConfig = 99;
+        sarvam.agents[0]!.config["language_config"] = {
+          initial_language_name: "English",
+          supported_languages: ["English", "Hindi"],
+          lid_supported_languages: ["English", "Hindi"],
+          enable_language_identification: true,
+        };
+      }
+    };
+    const r = await build();
+    assert.equal(r.outcome, "failed");
+    assert.match(
+      r.steps.find((s) => s.key === "voice_language")!.detail,
+      /language_config.supported_languages/,
+    );
+    assert.equal(sarvam.agents[0]!.versions.length, 0, "nothing committed");
+    assert.equal(writes(sarvam, "configure_app_tool").length, 0, "stopped before the tools");
+    sarvam.quirks.ignoreConfig = 0;
+    delete sarvam.hooks.beforeCall;
+    const again = await build();
+    assert.equal(again.outcome, "waiting_for_console_credentials", JSON.stringify(again.steps));
+    assert.equal(sarvam.agents.length, 1, "no second agent");
+    assert.equal(sarvam.secrets.length, 1, "no second credential");
+    assert.deepEqual(languagesOf(await readConfig(sarvam)), expected);
+  });
+
+  test("languages changed on the draft after the read-back are never committed", async () => {
+    const { sarvam, build } = await setup({ noVoiceLanguage: true });
+    await build();
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    // A person narrows the draft's languages in the console between the read-back and the commit.
+    const realCall = sarvam.mcp.call.bind(sarvam.mcp);
+    let reads = 0;
+    sarvam.mcp.call = async (tool, args) => {
+      const out = await realCall(tool, args);
+      const p = (args["params"] ?? {}) as { include?: string[] };
+      // After the draft read-back (the credential check reads tools last), narrow the languages.
+      if (tool === "agents" && args["operation"] === "get" && p.include?.includes("tools")) {
+        if (++reads === 2)
+          (
+            sarvam.agents[0]!.config["language_config"] as { supported_languages: string[] }
+          ).supported_languages = ["English", "Hindi"];
+      }
+      return out;
+    };
+    const r = await build();
+    assert.equal(r.outcome, "failed", JSON.stringify(r.steps));
+    assert.match(r.steps.find((s) => s.key === "commit")!.detail, /voice and languages changed/);
+    assert.equal(sarvam.agents[0]!.versions.length, 0, "not committed");
+  });
+
+  test("a committed version that lost the languages is never registered", async () => {
+    const { db, sarvam, build } = await setup({ noVoiceLanguage: true });
+    await build();
+    sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
+    const realCall = sarvam.mcp.call.bind(sarvam.mcp);
+    sarvam.mcp.call = async (tool, args) => {
+      const out = await realCall(tool, args);
+      // Sarvam freezes the version without the draft's language settings.
+      if (tool === "agents" && args["operation"] === "commit")
+        (
+          sarvam.agents[0]!.versions.at(-1)!.config["language_config"] as {
+            supported_languages: string[];
+          }
+        ).supported_languages = ["English"];
+      return out;
+    };
+    const r = await build();
+    assert.equal(r.outcome, "failed", JSON.stringify(r.steps));
+    assert.match(
+      r.steps.find((s) => s.key === "verify")!.detail,
+      /does not carry the voice and languages/,
+    );
+    assert.equal(db.tables["agent_configs"]![0]!["sarvam_app_id"], null, "nothing registered");
+  });
+
+  test("a saved choice is never replaced by the defaults", async () => {
+    const { db } = await setup();
+    const row = db.tables["agent_voice_language_settings"]![0]!;
+    assert.deepEqual(row["allowed_languages"], ["English", "Hindi"]);
+    assert.equal(db.tables["agent_voice_language_settings"]!.length, 1);
+  });
+
+  test("an existing customer with an agent and no saved languages is left alone (remediation is an admin's call)", async () => {
+    const db = world(); // registered agent, live-ready
+    db.tables["agent_voice_language_settings"] = [];
+    await runProvisioningPipeline(db.client, ORG, pipeline(db).d);
+    assert.equal(db.tables["agent_voice_language_settings"]!.length, 0);
   });
 });

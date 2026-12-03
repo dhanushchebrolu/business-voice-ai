@@ -443,6 +443,23 @@ GATES[20261211090000] = {
   newColumns: {},
 };
 
+// Multilingual release (2026-12-04): every customer may carry all twelve languages.
+const LANG_POLICY = conDef("agent_voice_language_settings", "agent_voice_language_policy");
+GATES[20261212090000] = {
+  name: "voice_language_all_languages",
+  previous: "20261211090000",
+  rollback: "docs/production-rollback-20261212090000-voice-language-all-languages.sql",
+  extraTables: [...SETUP_TABLES, "agent_voice_language_settings"],
+  outboundPrecondition: false,
+  approval: true,
+  approvalNote: " BEFORE THE NEW WORKER SERVES TRAFFIC",
+  absent: `${LANG_POLICY} LIKE '%cardinality(allowed_languages) <= 5)%'`,
+  present: `${LANG_POLICY} LIKE '%cardinality(allowed_languages) <= 12)%'
+     AND ${LANG_POLICY} LIKE '%default_language = ANY (allowed_languages)%'
+     AND ${LANG_POLICY} LIKE '%allowed_languages @> ARRAY[''English''::text, ''Hindi''::text]%'`,
+  newColumns: {},
+};
+
 const VERSION = process.argv[2];
 const gate = GATES[VERSION];
 if (!gate) throw new Error(`no gate described for ${VERSION}`);

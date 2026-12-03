@@ -1,3 +1,4 @@
+import { SARVAM_LANGUAGE_NAMES } from "../../src/lib/sarvam-voice-catalog.ts";
 import { test, describe, before, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -136,7 +137,7 @@ const insert = (org: string, agent: string, def: string, langs: string[]) =>
    VALUES ('${org}', '${agent}', '${def}', ARRAY[${langs.map((l) => `'${l}'`).join(",")}]::text[], '${VOICE}', 'Kavitha');`;
 
 describe("agent_voice_language_settings", () => {
-  test("enforces default + English + Hindi, known languages and at most five", (t) => {
+  test("enforces default + English + Hindi and known languages; all twelve fit", (t) => {
     if (!ready(t)) return;
     fails(
       insert(SMILE, SMILE_AGENT, "Telugu", ["Telugu", "English"]),
@@ -151,17 +152,10 @@ describe("agent_voice_language_settings", () => {
       /known_languages/,
     );
     fails(
-      insert(SMILE, SMILE_AGENT, "Telugu", [
-        "Telugu",
-        "English",
-        "Hindi",
-        "Tamil",
-        "Kannada",
-        "Odia",
-      ]),
-      /agent_voice_language_policy/,
+      insert(SMILE, SMILE_AGENT, "Telugu", ["Telugu", "English", "Hindi", "Konkani"]),
+      /known_languages/,
     );
-    rows(insert(SMILE, SMILE_AGENT, "Telugu", ["Telugu", "English", "Hindi", "Tamil", "Assamese"]));
+    rows(insert(SMILE, SMILE_AGENT, "Telugu", [...SARVAM_LANGUAGE_NAMES]));
     fails(insert(SMILE, SMILE_AGENT, "Telugu", ["Telugu", "English", "Hindi"]), /duplicate key/);
   });
 
@@ -207,5 +201,41 @@ describe("agent_voice_language_settings", () => {
     assert.match(w.stderr, /permission denied/);
     const anon = execSql!(`SET ROLE anon;\nSELECT * FROM public.agent_voice_language_settings;`);
     assert.notEqual(anon.status, 0);
+  });
+
+  test("the release gate's checks match the constraint; the rollback refuses a 12-language row", (t) => {
+    if (!ready(t)) return;
+    const def = (sql = "") =>
+      rows(`${sql}
+        SELECT pg_get_constraintdef(oid) FROM pg_constraint
+         WHERE conrelid = 'public.agent_voice_language_settings'::regclass
+           AND conname = 'agent_voice_language_policy' AND convalidated;`).join("\n");
+    // The same LIKE patterns as GATES[20261212090000] in scripts/build-gate-outbound-package.mjs.
+    const now = def();
+    assert.ok(now.includes("cardinality(allowed_languages) <= 12)"), now);
+    assert.ok(now.includes("default_language = ANY (allowed_languages)"), now);
+    assert.ok(now.includes("allowed_languages @> ARRAY['English'::text, 'Hindi'::text]"), now);
+    const rollback = readFileSync(
+      join(
+        migrationsDir,
+        "../../docs/production-rollback-20261212090000-voice-language-all-languages.sql",
+      ),
+      "utf8",
+    );
+    // Smile's row (above) holds all twelve, so restoring the cap of five must fail as a whole.
+    // Run as the table owner, as the gate does.
+    const refused = execSql!(`BEGIN;\n${rollback}\nCOMMIT;`);
+    assert.match(refused.stderr, /agent_voice_language_policy/);
+    assert.ok(def().includes("<= 12)"));
+    const emptied = execSql!(
+      `\\pset format unaligned\n\\pset tuples_only on\nBEGIN;
+       DELETE FROM public.agent_voice_language_settings WHERE agent_config_id = '${SMILE_AGENT}';
+       ${rollback}
+       SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'agent_voice_language_policy';
+       ROLLBACK;`,
+    );
+    assert.equal(emptied.status, 0, emptied.stderr);
+    assert.match(emptied.stdout, /cardinality\(allowed_languages\) <= 5\)/);
+    assert.ok(def().includes("<= 12)"));
   });
 });

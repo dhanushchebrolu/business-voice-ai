@@ -18,7 +18,7 @@ interface FakeAgent {
   config: Record<string, unknown>;
   prompt: string;
   tools: FakeTool[];
-  versions: { app_version: number; tools: FakeTool[] }[];
+  versions: { app_version: number; tools: FakeTool[]; config: Record<string, unknown> }[];
   variables: Record<string, Record<string, unknown>>;
 }
 
@@ -34,13 +34,41 @@ export function fakeSarvam() {
    * - toolsCreatedOn: a new tool is listed on the state at once (as on the 2026-12-03 clone);
    * - ignoreDisableWithEnable: a set_tools carrying enable AND disable applies only the enable;
    * - ignoreDisable: the next N set_tools calls answer but leave every disable unapplied;
-   * - commitNotListed: a commit answers but no new committed version is listed.
+   * - commitNotListed: a commit answers but no new committed version is listed;
+   * - ignoreConfig: the next N configure_agent config writes answer but change nothing.
    */
   const quirks = {
     toolsCreatedOn: false,
     ignoreDisableWithEnable: false,
     ignoreDisable: 0,
     commitNotListed: false,
+    ignoreConfig: 0,
+  };
+  /** Like Sarvam's update: objects merge key by key, a list replaces the old list whole. */
+  const merge = (into: Record<string, unknown>, patch: Record<string, unknown>) => {
+    const out: Record<string, unknown> = { ...into };
+    for (const [k, v] of Object.entries(patch)) {
+      const cur = out[k];
+      out[k] =
+        v && typeof v === "object" && !Array.isArray(v) && cur && typeof cur === "object"
+          ? merge(cur as Record<string, unknown>, v as Record<string, unknown>)
+          : v;
+    }
+    return out;
+  };
+  /** The master's committed language settings (master v2, read 2026-12-03): English + Hindi. */
+  const masterConfig = {
+    language_config: {
+      initial_language_name: "English",
+      supported_languages: ["English", "Hindi"],
+      lid_supported_languages: ["English", "Hindi"],
+      enable_language_identification: true,
+    },
+    llm_config: { agent_config: { supported_languages: ["English", "Hindi"], enable_lid: true } },
+    tool_runner_parameters: {
+      parameters: { change_output_language: { allowed_languages: ["English", "Hindi"] } },
+    },
+    text_to_speech_config: { config_version: "2.0", internal_id: "master-voice" },
   };
   const agent = (id: unknown) => {
     const a = agents.find((x) => x.app_id === id);
@@ -76,7 +104,10 @@ export function fakeSarvam() {
             app_id: `Cust-${++n}`,
             app_name: String(args["name"]),
             clonedFrom: { id: String(args["clone_from"]), version: Number(args["clone_version"]) },
-            config: copy((args["config"] as Record<string, unknown>) ?? {}),
+            config: merge(
+              copy(masterConfig),
+              copy((args["config"] as Record<string, unknown>) ?? {}),
+            ),
             prompt: "MASTER &amp; PROMPT",
             tools: [],
             versions: [],
@@ -86,8 +117,8 @@ export function fakeSarvam() {
           return { app_id: a.app_id, changed: [] };
         }
         const a = agent(args["agent_id"]);
-        if (args["config"])
-          a.config = { ...a.config, ...copy(args["config"] as Record<string, unknown>) };
+        if (args["config"] && !(quirks.ignoreConfig > 0 && quirks.ignoreConfig-- > 0))
+          a.config = merge(a.config, copy(args["config"] as Record<string, unknown>));
         const vars = ((
           args["config"] as { llm_config?: { agent_config?: { agent_variables?: unknown } } }
         )?.llm_config?.agent_config?.agent_variables ?? {}) as Record<
@@ -184,7 +215,11 @@ export function fakeSarvam() {
         }
         if (op === "commit") {
           if (!quirks.commitNotListed)
-            a.versions.push({ app_version: a.versions.length + 1, tools: copy(a.tools) });
+            a.versions.push({
+              app_version: a.versions.length + 1,
+              tools: copy(a.tools),
+              config: copy(a.config),
+            });
           // Like Sarvam (seen live 2026-12-03): the answer names the NEW DRAFT, not the commit.
           return { app_version: a.versions.length + 1, changed: ["committed"] };
         }
@@ -212,7 +247,7 @@ export function fakeSarvam() {
               : {}),
             ...(inc.includes("config")
               ? {
-                  config: {
+                  config: merge(copy(v ? v.config : a.config), {
                     llm_config: {
                       agent_config: {
                         initial_state_name: "start",
@@ -226,7 +261,7 @@ export function fakeSarvam() {
                         },
                       },
                     },
-                  },
+                  }),
                 }
               : {}),
             ...(inc.includes("prompt_text")

@@ -2,32 +2,69 @@ import { SARVAM_VOICE_CATALOG } from "./sarvam-voice-catalog.data.ts";
 
 /**
  * Languages and voices for Sarvam-managed agents (one Sarvam agent per
- * customer). Separate from voice-languages.ts, which describes ClickAI's own
- * legacy voice pipeline (bulbul:v3, no Assamese).
+ * customer): the single source of truth for which languages a customer's
+ * agent is offered. Separate from voice-languages.ts, which describes
+ * ClickAI's own legacy voice pipeline (bulbul:v3, no Assamese).
  *
- * Language list: Sarvam Voice Agents docs (voice-agents/overview) — 11 Indian
- * languages plus English. Names are Sarvam's own spellings, which is what
- * the agent config takes (language_config.supported_languages).
+ * Sources (read 2026-12-04):
+ * - Voice Agents docs (docs.sarvam.ai/voice-agents/overview): agents run in
+ *   English plus 11 Indian languages, Assamese included.
+ * - Agent config schema (MCP sarvam://schemas/agent-config/language_config):
+ *   LanguageName also accepts Konkani and Sanskrit; the agent editor refuses
+ *   Sanskrit.
+ * - Speech recognition: agents run Saarika v3/v4 (the only asr_model_name
+ *   values the editor offers), whose language list Sarvam does not publish;
+ *   the Voice Agents page above is the evidence for all 12.
+ * - Speech generation: every v4 agent voice in the workspace catalog lists all
+ *   12 (sarvam-voice-catalog.data.ts). The public Bulbul API page lists 11 and
+ *   omits Assamese; agents use the v4 voices, which list it.
+ * - Mid-call switching: Sarvam's change_output_language tool takes 11 targets
+ *   and omits Assamese (its tool spec, read again 2026-12-04). Automatic
+ *   language identification (lid_supported_languages) accepts all 12.
  *
- * Voices: a dated snapshot of this workspace's catalog
- * (sarvam-voice-catalog.data.ts). Sarvam has no REST endpoint for the Voice
- * Agents voice catalog; it is read through the MCP server only.
+ * Names are Sarvam's own spellings, which is what the agent config takes.
  */
 
+export interface SarvamLanguage {
+  name: string;
+  code: string;
+  native: string;
+  /** Sarvam speech recognition understands it (Voice Agents docs). */
+  speechRecognition: true;
+  /** A v4 agent voice speaks it. */
+  speechGeneration: true;
+  /** Automatic language identification can detect it (lid_supported_languages). */
+  autoDetect: true;
+  /** change_output_language can switch the agent's speech into it mid-call. */
+  switchTool: boolean;
+}
+
+const lang = (name: string, code: string, native: string, switchTool = true) =>
+  ({
+    name,
+    code,
+    native,
+    speechRecognition: true,
+    speechGeneration: true,
+    autoDetect: true,
+    switchTool,
+  }) as const;
+
 export const SARVAM_LANGUAGES = [
-  { name: "English", code: "en-IN", native: "English" },
-  { name: "Hindi", code: "hi-IN", native: "हिन्दी" },
-  { name: "Bengali", code: "bn-IN", native: "বাংলা" },
-  { name: "Tamil", code: "ta-IN", native: "தமிழ்" },
-  { name: "Telugu", code: "te-IN", native: "తెలుగు" },
-  { name: "Gujarati", code: "gu-IN", native: "ગુજરાતી" },
-  { name: "Kannada", code: "kn-IN", native: "ಕನ್ನಡ" },
-  { name: "Malayalam", code: "ml-IN", native: "മലയാളം" },
-  { name: "Marathi", code: "mr-IN", native: "मराठी" },
-  { name: "Punjabi", code: "pa-IN", native: "ਪੰਜਾਬੀ" },
-  { name: "Odia", code: "od-IN", native: "ଓଡ଼ିଆ" },
-  { name: "Assamese", code: "as-IN", native: "অসমীয়া" },
-] as const;
+  lang("English", "en-IN", "English"),
+  lang("Hindi", "hi-IN", "हिन्दी"),
+  lang("Bengali", "bn-IN", "বাংলা"),
+  lang("Tamil", "ta-IN", "தமிழ்"),
+  lang("Telugu", "te-IN", "తెలుగు"),
+  lang("Gujarati", "gu-IN", "ગુજરાતી"),
+  lang("Kannada", "kn-IN", "ಕನ್ನಡ"),
+  lang("Malayalam", "ml-IN", "മലയാളം"),
+  lang("Marathi", "mr-IN", "मराठी"),
+  lang("Punjabi", "pa-IN", "ਪੰਜਾਬੀ"),
+  lang("Odia", "od-IN", "ଓଡ଼ିଆ"),
+  // Understood, detected and spoken, but change_output_language cannot switch into it.
+  lang("Assamese", "as-IN", "অসমীয়া", false),
+] as const satisfies readonly SarvamLanguage[];
 
 export type SarvamLanguageName = (typeof SARVAM_LANGUAGES)[number]["name"];
 
@@ -36,17 +73,23 @@ export const SARVAM_LANGUAGE_NAMES = SARVAM_LANGUAGES.map((l) => l.name) as [
   ...SarvamLanguageName[],
 ];
 
+/**
+ * Languages Sarvam's config accepts that ClickAI does not offer, and why. Refused by name
+ * with this reason, never silently dropped.
+ */
+export const SARVAM_LANGUAGES_NOT_OFFERED: Readonly<Record<string, string>> = {
+  Konkani:
+    "Sarvam's agent config and voices accept Konkani, but Voice Agents does not list it as a supported agent language and its language-switch tool cannot switch into it.",
+  Sanskrit: "Sarvam's agent editor refuses Sanskrit.",
+};
+
 /** Every customer agent always understands these two (onboarding policy, 2026-11-14). */
 export const ALWAYS_ALLOWED: readonly SarvamLanguageName[] = ["English", "Hindi"];
-/** Regional languages beyond the default, English and Hindi. */
-export const MAX_EXTRA_REGIONAL = 2;
 
-/**
- * Sarvam's change_output_language tool lists 11 targets and omits Assamese
- * (seen on an agent's tool spec, 2026-11-14), so a mid-call switch INTO
- * Assamese is not available through it.
- */
-export const NO_SWITCH_TOOL_TARGET: readonly SarvamLanguageName[] = ["Assamese"];
+/** Allowed languages that change_output_language cannot switch into (derived from the catalogue). */
+export const NO_SWITCH_TOOL_TARGET: readonly SarvamLanguageName[] = SARVAM_LANGUAGES.filter(
+  (l) => !l.switchTool,
+).map((l) => l.name);
 
 /** The voice on the universal master agent (v2): Simran, Hinglish support agent (v4, native English + Hindi). */
 export const MASTER_AGENT_VOICE_ID = "01a0cf17-12bd-7de3-9df0-f607db604d52";
@@ -94,7 +137,7 @@ export interface VoiceLanguageSettingsInput {
 
 export interface ValidatedVoiceLanguageSettings {
   defaultLanguage: SarvamLanguageName;
-  /** Default first, then English, Hindi, then the regional extras; no duplicates. */
+  /** Default first, then the rest in catalogue order; always includes English and Hindi. */
   allowedLanguages: SarvamLanguageName[];
   autoLanguageSwitch: boolean;
   voice: SarvamVoice;
@@ -105,23 +148,22 @@ export interface ValidatedVoiceLanguageSettings {
 export function validateVoiceLanguageSettings(
   input: VoiceLanguageSettingsInput,
 ): ValidatedVoiceLanguageSettings {
+  const refuse = (l: string) =>
+    SARVAM_LANGUAGES_NOT_OFFERED[l] ? `${l}: ${SARVAM_LANGUAGES_NOT_OFFERED[l]}` : l;
   if (!isSarvamLanguage(input.defaultLanguage))
-    throw new Error(`"${input.defaultLanguage}" is not a supported language.`);
+    throw new Error(`Not a supported language: ${refuse(input.defaultLanguage)}`);
   const unknown = input.allowedLanguages.filter((l) => !isSarvamLanguage(l));
-  if (unknown.length) throw new Error(`Unsupported language(s): ${unknown.join(", ")}.`);
+  if (unknown.length) throw new Error(`Unsupported language(s): ${unknown.map(refuse).join("; ")}`);
   if (typeof input.autoLanguageSwitch !== "boolean")
     throw new Error("Choose whether automatic language switching is on.");
 
   const defaultLanguage = input.defaultLanguage;
-  const ordered = [defaultLanguage, ...ALWAYS_ALLOWED, ...input.allowedLanguages];
-  const allowedLanguages = [...new Set(ordered)] as SarvamLanguageName[];
-  const extras = allowedLanguages.filter(
-    (l) => l !== defaultLanguage && !ALWAYS_ALLOWED.includes(l),
-  );
-  if (extras.length > MAX_EXTRA_REGIONAL)
-    throw new Error(
-      `At most ${MAX_EXTRA_REGIONAL} extra regional languages besides the default, English and Hindi (got ${extras.join(", ")}).`,
-    );
+  // Default first, then catalogue order.
+  const wanted = new Set<string>([defaultLanguage, ...ALWAYS_ALLOWED, ...input.allowedLanguages]);
+  const allowedLanguages = [
+    defaultLanguage,
+    ...SARVAM_LANGUAGE_NAMES.filter((l) => l !== defaultLanguage && wanted.has(l)),
+  ];
 
   const voice = findSarvamVoice(input.voiceInternalId);
   if (!voice) throw new Error("That voice is not in the Sarvam voice catalog.");
@@ -212,4 +254,110 @@ export function suggestVoiceLanguageDefaults(primaryLanguageCode: string | null 
     native.find((v) => /support/i.test(v.name)) ??
     voices[0];
   return { defaultLanguage, voiceInternalId: pick?.internalId ?? null };
+}
+
+/**
+ * A new customer's settings when nobody has chosen any: every offered language, automatic
+ * detection and switching on, their main language first, and a support voice native in it
+ * that speaks every language (every v4 voice does; see the catalogue).
+ */
+export function defaultVoiceLanguageSettings(
+  primaryLanguageCode: string | null | undefined,
+): VoiceLanguageSettingsInput {
+  const { defaultLanguage } = suggestVoiceLanguageDefaults(primaryLanguageCode);
+  const voices = voicesForLanguages([defaultLanguage, ...SARVAM_LANGUAGE_NAMES]);
+  const native = voices.filter((v) => v.nativeLanguages.includes(defaultLanguage));
+  const voice =
+    native.find((v) => v.internalId === MASTER_AGENT_VOICE_ID) ??
+    native.find((v) => /support/i.test(v.name)) ??
+    native.find((v) => /conversational/i.test(v.name)) ??
+    native[0] ??
+    voices.find((v) => v.internalId === MASTER_AGENT_VOICE_ID) ??
+    voices[0];
+  if (!voice) throw new Error("No Sarvam voice speaks every supported language.");
+  return {
+    defaultLanguage,
+    allowedLanguages: [
+      defaultLanguage,
+      ...SARVAM_LANGUAGE_NAMES.filter((l) => l !== defaultLanguage),
+    ],
+    autoLanguageSwitch: true,
+    voiceInternalId: voice.internalId,
+  };
+}
+
+/**
+ * An existing customer moved to every offered language, keeping their own voice, main
+ * language and switching choice. Refused (with the reason) when their voice cannot speak
+ * every language; the voice is never changed silently.
+ */
+export function remediatedVoiceLanguageSettings(saved: {
+  default_language: string;
+  allowed_languages: string[];
+  auto_language_switch: boolean;
+  sarvam_voice_internal_id: string;
+}): { settings: VoiceLanguageSettingsInput; added: SarvamLanguageName[] } {
+  const settings: VoiceLanguageSettingsInput = {
+    defaultLanguage: saved.default_language,
+    allowedLanguages: [...SARVAM_LANGUAGE_NAMES],
+    autoLanguageSwitch: saved.auto_language_switch,
+    voiceInternalId: saved.sarvam_voice_internal_id,
+  };
+  validateVoiceLanguageSettings(settings);
+  return {
+    settings,
+    added: SARVAM_LANGUAGE_NAMES.filter((l) => !saved.allowed_languages.includes(l)),
+  };
+}
+
+/**
+ * Where a Sarvam agent config (as agents get include=config returns it) differs from the
+ * voice-and-language patch it should carry. Lists compare as sets. Empty means it matches.
+ */
+export function voiceLanguageMismatches(
+  config: unknown,
+  patch: ReturnType<typeof sarvamAgentConfigPatch>,
+): string[] {
+  const c = (config ?? {}) as {
+    language_config?: {
+      initial_language_name?: unknown;
+      supported_languages?: unknown;
+      lid_supported_languages?: unknown;
+      enable_language_identification?: unknown;
+    };
+    llm_config?: { agent_config?: { supported_languages?: unknown; enable_lid?: unknown } };
+    tool_runner_parameters?: {
+      parameters?: { change_output_language?: { allowed_languages?: unknown } };
+    };
+    text_to_speech_config?: { internal_id?: unknown };
+  };
+  const sameSet = (got: unknown, want: readonly string[]) =>
+    Array.isArray(got) &&
+    new Set(got).size === new Set(want).size &&
+    want.every((w) => got.includes(w));
+  const out: string[] = [];
+  const lc = patch.language_config;
+  if (c.language_config?.initial_language_name !== lc.initial_language_name)
+    out.push("language_config.initial_language_name");
+  if (!sameSet(c.language_config?.supported_languages, lc.supported_languages))
+    out.push("language_config.supported_languages");
+  if (!sameSet(c.language_config?.lid_supported_languages, lc.lid_supported_languages))
+    out.push("language_config.lid_supported_languages");
+  if (c.language_config?.enable_language_identification !== lc.enable_language_identification)
+    out.push("language_config.enable_language_identification");
+  const ac = patch.llm_config.agent_config;
+  if (!sameSet(c.llm_config?.agent_config?.supported_languages, ac.supported_languages))
+    out.push("llm_config.agent_config.supported_languages");
+  if (c.llm_config?.agent_config?.enable_lid !== ac.enable_lid)
+    out.push("llm_config.agent_config.enable_lid");
+  if (
+    !sameSet(
+      c.tool_runner_parameters?.parameters?.change_output_language?.allowed_languages,
+      patch.tool_runner_parameters.parameters.change_output_language.allowed_languages,
+    )
+  )
+    out.push("tool_runner_parameters.parameters.change_output_language.allowed_languages");
+  if (c.text_to_speech_config?.internal_id !== patch.text_to_speech_config.internal_id)
+    out.push("text_to_speech_config.internal_id");
+  return out;
 }

@@ -2,7 +2,13 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  NO_SWITCH_TOOL_TARGET,
+  SARVAM_LANGUAGES,
+  SARVAM_LANGUAGES_NOT_OFFERED,
   SARVAM_LANGUAGE_NAMES,
+  defaultVoiceLanguageSettings,
+  remediatedVoiceLanguageSettings,
+  voiceLanguageMismatches,
   SARVAM_VOICE_CATALOG,
   findSarvamVoice,
   sarvamAgentConfigPatch,
@@ -66,33 +72,30 @@ describe("validateVoiceLanguageSettings", () => {
     assert.deepEqual(s.allowedLanguages, ["Telugu", "English", "Hindi", "Tamil"]);
   });
 
-  test("allows at most two extra regional languages", () => {
-    assert.ok(validateVoiceLanguageSettings({ ...base, allowedLanguages: ["Tamil", "Kannada"] }));
-    assert.throws(
-      () =>
-        validateVoiceLanguageSettings({ ...base, allowedLanguages: ["Tamil", "Kannada", "Odia"] }),
-      /At most 2 extra regional/,
-    );
-  });
-
-  test("an English default still allows two regional languages", () => {
+  test("any number of regional languages is allowed (no cap since 2026-12-04)", () => {
     const s = validateVoiceLanguageSettings({
       ...base,
-      defaultLanguage: "English",
-      allowedLanguages: ["Telugu", "Tamil"],
-      voiceInternalId: SIMRAN_HINGLISH_V4,
+      allowedLanguages: ["Tamil", "Kannada", "Odia", "Assamese"],
     });
-    assert.deepEqual(s.allowedLanguages, ["English", "Hindi", "Telugu", "Tamil"]);
+    assert.deepEqual(s.allowedLanguages, [
+      "Telugu",
+      "English",
+      "Hindi",
+      "Tamil",
+      "Kannada",
+      "Odia",
+      "Assamese",
+    ]);
   });
 
   test("rejects unknown languages, unknown voices and legacy v3.1 voices", () => {
     assert.throws(
       () => validateVoiceLanguageSettings({ ...base, defaultLanguage: "Urdu" }),
-      /not a supported/,
+      /Not a supported language: Urdu/,
     );
     assert.throws(
       () => validateVoiceLanguageSettings({ ...base, allowedLanguages: ["Sanskrit"] }),
-      /Unsupported/,
+      /Unsupported language\(s\): Sanskrit: Sarvam's agent editor refuses Sanskrit/,
     );
     assert.throws(
       () => validateVoiceLanguageSettings({ ...base, voiceInternalId: "nope" }),
@@ -217,5 +220,144 @@ describe("defaults (Phase 4A)", () => {
     const hi = findSarvamVoice(suggestVoiceLanguageDefaults("hi-IN").voiceInternalId!)!;
     assert.ok(hi.nativeLanguages.includes("Hindi"));
     assert.doesNotMatch(hi.name, /kids|storyteller/i);
+  });
+});
+
+describe("platform-wide language catalogue (2026-12-04)", () => {
+  const ALL = [
+    "English",
+    "Hindi",
+    "Bengali",
+    "Tamil",
+    "Telugu",
+    "Gujarati",
+    "Kannada",
+    "Malayalam",
+    "Marathi",
+    "Punjabi",
+    "Odia",
+    "Assamese",
+  ];
+
+  test("every offered language is recognised, spoken and auto-detected; only Assamese has no switch-tool target", () => {
+    assert.deepEqual([...SARVAM_LANGUAGE_NAMES], ALL);
+    for (const l of SARVAM_LANGUAGES) {
+      assert.equal(l.speechRecognition, true, l.name);
+      assert.equal(l.speechGeneration, true, l.name);
+      assert.equal(l.autoDetect, true, l.name);
+    }
+    assert.deepEqual([...NO_SWITCH_TOOL_TARGET], ["Assamese"]);
+  });
+
+  test("languages Sarvam accepts but ClickAI does not offer are documented and refused by name", () => {
+    assert.deepEqual(Object.keys(SARVAM_LANGUAGES_NOT_OFFERED).sort(), ["Konkani", "Sanskrit"]);
+    assert.throws(
+      () => validateVoiceLanguageSettings({ ...base, allowedLanguages: ["Konkani"] }),
+      /Konkani: .*Voice Agents does not list it/,
+    );
+    assert.throws(
+      () => validateVoiceLanguageSettings({ ...base, defaultLanguage: "Konkani" }),
+      /Not a supported language: Konkani: /,
+    );
+  });
+
+  test("a new customer gets every language, detection and switching on, and a voice that speaks them all", () => {
+    for (const code of [null, "en-IN", "hi-IN", "te-IN", "as-IN"]) {
+      const d = defaultVoiceLanguageSettings(code);
+      const v = validateVoiceLanguageSettings(d);
+      assert.equal(v.autoLanguageSwitch, true);
+      assert.deepEqual([...v.allowedLanguages].sort(), [...ALL].sort(), String(code));
+      assert.equal(v.allowedLanguages[0], v.defaultLanguage);
+      assert.ok(
+        ALL.every((l) => v.voice.languages.includes(l)),
+        v.voice.name,
+      );
+      assert.equal(v.voice.model, "v4");
+    }
+    assert.equal(defaultVoiceLanguageSettings("te-IN").defaultLanguage, "Telugu");
+    assert.ok(
+      findSarvamVoice(
+        defaultVoiceLanguageSettings("te-IN").voiceInternalId,
+      )!.nativeLanguages.includes("Telugu"),
+    );
+    assert.equal(defaultVoiceLanguageSettings(null).voiceInternalId, SIMRAN_HINGLISH_V4);
+  });
+
+  test("the defaults' Sarvam config: all twelve understood and detected, the eleven switch targets", () => {
+    const p = sarvamAgentConfigPatch(
+      validateVoiceLanguageSettings(defaultVoiceLanguageSettings("en-IN")),
+    );
+    assert.deepEqual([...p.language_config.supported_languages].sort(), [...ALL].sort());
+    assert.deepEqual([...p.language_config.lid_supported_languages].sort(), [...ALL].sort());
+    assert.equal(p.language_config.enable_language_identification, true);
+    assert.deepEqual([...p.llm_config.agent_config.supported_languages].sort(), [...ALL].sort());
+    assert.equal(p.llm_config.agent_config.enable_lid, true);
+    const targets = p.tool_runner_parameters.parameters.change_output_language.allowed_languages;
+    assert.deepEqual([...targets].sort(), ALL.filter((l) => l !== "Assamese").sort());
+  });
+
+  test("voiceLanguageMismatches: names each drifted field; list order does not matter", () => {
+    const p = sarvamAgentConfigPatch(
+      validateVoiceLanguageSettings(defaultVoiceLanguageSettings("en-IN")),
+    );
+    assert.deepEqual(voiceLanguageMismatches(JSON.parse(JSON.stringify(p)), p), []);
+    const reordered = JSON.parse(JSON.stringify(p));
+    reordered.language_config.supported_languages.reverse();
+    assert.deepEqual(voiceLanguageMismatches(reordered, p), []);
+    const master = {
+      language_config: {
+        initial_language_name: "English",
+        supported_languages: ["English", "Hindi"],
+        lid_supported_languages: ["English", "Hindi"],
+        enable_language_identification: true,
+      },
+      llm_config: { agent_config: { supported_languages: ["English", "Hindi"], enable_lid: true } },
+      tool_runner_parameters: {
+        parameters: { change_output_language: { allowed_languages: ["English", "Hindi"] } },
+      },
+      text_to_speech_config: { internal_id: SIMRAN_HINGLISH_V4 },
+    };
+    assert.deepEqual(voiceLanguageMismatches(master, p), [
+      "language_config.supported_languages",
+      "language_config.lid_supported_languages",
+      "llm_config.agent_config.supported_languages",
+      "tool_runner_parameters.parameters.change_output_language.allowed_languages",
+    ]);
+    assert.equal(voiceLanguageMismatches(undefined, p).length, 8);
+  });
+
+  test("remediation keeps the customer's voice, main language and switching; only languages are added", () => {
+    const saved = {
+      default_language: "Telugu",
+      allowed_languages: ["Telugu", "English", "Hindi"],
+      auto_language_switch: true,
+      sarvam_voice_internal_id: KAVITHA_TELUGU_V4,
+    };
+    const r = remediatedVoiceLanguageSettings(saved);
+    assert.equal(r.settings.defaultLanguage, "Telugu");
+    assert.equal(r.settings.voiceInternalId, KAVITHA_TELUGU_V4);
+    assert.equal(r.settings.autoLanguageSwitch, true);
+    assert.deepEqual([...r.settings.allowedLanguages].sort(), [...ALL].sort());
+    assert.deepEqual(
+      r.added,
+      ALL.filter((l) => !saved.allowed_languages.includes(l)),
+    );
+    // A voice that cannot speak every language is refused, never swapped silently.
+    assert.throws(
+      () => remediatedVoiceLanguageSettings({ ...saved, sarvam_voice_internal_id: SIMRAN_V31 }),
+      /legacy v3\.1 voice/,
+    );
+  });
+
+  test("the database allows every offered language (migration 20261212090000)", () => {
+    const sql = readFileSync(
+      new URL(
+        "../../supabase/migrations/20261212090000_voice_language_all_languages.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const cap = Number(/cardinality\(allowed_languages\) <= (\d+)/.exec(sql)?.[1]);
+    assert.ok(cap >= SARVAM_LANGUAGE_NAMES.length, `cap ${cap}`);
   });
 });

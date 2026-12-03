@@ -98,13 +98,13 @@ describe("migration gate integrity", () => {
 
   test("an unexpected gate, rollback or migration file is refused", () => {
     for (const path of [
-      "docs/gate-outbound-execute-20261212090000.sql",
-      "docs/gate-outbound-cleanup-20261212090000.sql",
-      "docs/production-rollback-20261212090000-second.sql",
+      "docs/gate-outbound-execute-20261213090000.sql",
+      "docs/gate-outbound-cleanup-20261213090000.sql",
+      "docs/production-rollback-20261213090000-second.sql",
     ])
       refused({ [path]: "SELECT 1;" }, sqlProblems, /unexpected release SQL file/);
     refused(
-      { "supabase/migrations/20261212090000_more.sql": "SELECT 1;" },
+      { "supabase/migrations/20261213090000_more.sql": "SELECT 1;" },
       sqlProblems,
       /pending migrations are/,
     );

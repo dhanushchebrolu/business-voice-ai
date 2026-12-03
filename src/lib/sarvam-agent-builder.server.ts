@@ -15,6 +15,7 @@ import { isProtectedCustomer } from "./protected-customers.ts";
 import { CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
 import { SarvamMcpError, type SarvamMcp } from "./sarvam-mcp.server.ts";
 import { sanitizeDiagnostic } from "./voice-provisioning-job.ts";
+import { voiceLanguageMismatches } from "./sarvam-voice-catalog.ts";
 
 /**
  * Builds a customer's inbound Sarvam agent from its work order, server-side, with no AI
@@ -302,12 +303,39 @@ export async function buildCustomerAgent(
       return finish("failed", "The customer's agent must be its own copy, never the master.");
     }
 
-    // Voice and languages: a merge, so re-applying is harmless and repairs drift.
+    // Voice and languages: a merge, so re-applying is harmless, creates nothing and repairs
+    // drift. Read back after each write; a write Sarvam answered without applying is retried.
+    const readConfig = async (appVersion?: number) =>
+      (
+        (await mcp.call("agents", {
+          operation: "get",
+          id: agentId,
+          params: { include: ["config"], ...(appVersion ? { app_version: appVersion } : {}) },
+        })) as { config?: unknown }
+      ).config;
     const overlay = order.clone.configureAgent.config;
-    if (overlay) {
+    if (!overlay) {
+      step("voice_language", "failed", "the work order carries no voice and languages");
+      return finish("failed", "Save the customer's voice and languages, then build again.");
+    }
+    let languageOff: string[] = [];
+    for (let i = 0; i <= SET_TOOLS_RETRIES; i++) {
       await mcp.call("configure_agent", { agent_id: agentId, config: overlay });
-      step("voice_language", "done", "voice and languages applied");
-    } else step("voice_language", "skipped", "no saved voice and languages (master's kept)");
+      languageOff = voiceLanguageMismatches(await readConfig(), overlay);
+      if (!languageOff.length) break;
+    }
+    if (languageOff.length) {
+      step("voice_language", "failed", `Sarvam did not apply: ${languageOff.join(", ")}`);
+      return finish(
+        "failed",
+        "Sarvam did not keep the voice and language settings. Build again; if it repeats, set them in the Sarvam console.",
+      );
+    }
+    step(
+      "voice_language",
+      "done",
+      `voice and languages applied and read back (${overlay.language_config.supported_languages.length} languages)`,
+    );
 
     // Variables the tools save into: a clone has the master's; any the agent lacks (a drifted or
     // hand-made agent) are copied from the master's committed version, read only. Sarvam refuses
@@ -374,21 +402,17 @@ export async function buildCustomerAgent(
     const enable = order.tools.filter((t) => t.enabled).map((t) => t.name);
     const disable = order.tools.filter((t) => !t.enabled).map((t) => t.name);
     const stateTools = async (appVersion?: number) => {
-      const c = (await mcp.call("agents", {
-        operation: "get",
-        id: agentId,
-        params: { include: ["config"], ...(appVersion ? { app_version: appVersion } : {}) },
-      })) as {
-        config?: {
-          llm_config?: {
-            agent_config?: {
-              initial_state_name?: string;
-              states?: Record<string, { tool_names?: string[] }>;
+      const c = (await readConfig(appVersion)) as
+        | {
+            llm_config?: {
+              agent_config?: {
+                initial_state_name?: string;
+                states?: Record<string, { tool_names?: string[] }>;
+              };
             };
-          };
-        };
-      };
-      const ac = c.config?.llm_config?.agent_config;
+          }
+        | undefined;
+      const ac = c?.llm_config?.agent_config;
       return ac?.states?.[ac.initial_state_name ?? "start"]?.tool_names ?? [];
     };
     await mcp.call("agents", { operation: "set_tools", id: agentId, params: { enable, disable } });
@@ -538,6 +562,15 @@ export async function buildCustomerAgent(
         );
         return await finish("failed", "Build again; it switches the tools as the work order says.");
       }
+      const draftLanguageOff = voiceLanguageMismatches(await readConfig(), overlay);
+      if (draftLanguageOff.length) {
+        step(
+          "commit",
+          "failed",
+          `not committed: voice and languages changed on the draft: ${draftLanguageOff.join(", ")}`,
+        );
+        return await finish("failed", "Build again; it reapplies the voice and languages.");
+      }
 
       // Commit, then check the frozen version. The version comes from Sarvam's list, never the
       // commit's answer: live 2026-12-03 that answer carried the NEW DRAFT's number (v2 while
@@ -583,6 +616,15 @@ export async function buildCustomerAgent(
           agentRef: String(staticBody(t, "agent_ref") ?? ""),
         };
       });
+      const frozenLanguageOff = voiceLanguageMismatches(await readConfig(version), overlay);
+      if (frozenLanguageOff.length) {
+        step(
+          "verify",
+          "failed",
+          `committed version ${version} does not carry the voice and languages: ${frozenLanguageOff.join(", ")}`,
+        );
+        return await finish("failed", "Build again; nothing was registered.");
+      }
       const bad = evidence.filter((e) => e.authType === "none").map((e) => e.name);
       if (bad.length) {
         step(
@@ -598,7 +640,7 @@ export async function buildCustomerAgent(
       step(
         "verify",
         "done",
-        `committed version ${version} read back: six tools, credential and agent_ref correct`,
+        `committed version ${version} read back: six tools, credential, agent_ref, voice and languages correct`,
       );
 
       const submitted = await submitAgentResult(

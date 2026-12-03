@@ -9,10 +9,10 @@ import {
 } from "@/lib/voice-language-settings.functions";
 import {
   ALWAYS_ALLOWED,
-  MAX_EXTRA_REGIONAL,
+  NO_SWITCH_TOOL_TARGET,
   SARVAM_LANGUAGES,
+  defaultVoiceLanguageSettings,
   findSarvamVoice,
-  suggestVoiceLanguageDefaults,
   voicesForLanguages,
   type SarvamLanguageName,
 } from "@/lib/sarvam-voice-catalog";
@@ -59,12 +59,18 @@ export function VoiceLanguagePanel({ orgId }: { orgId: string }) {
 
   const settings = state.data?.settings ?? null;
   const primaryLanguage = state.data?.agent?.primary_language ?? null;
-  // Nothing saved yet: start from the customer's main language and a native v4 voice.
+  // Nothing saved yet: the defaults provisioning saves by itself (every language, switching on).
   useEffect(() => {
     if (settings || !state.data) return;
-    const suggested = suggestVoiceLanguageDefaults(primaryLanguage);
-    setDefaultLanguage(suggested.defaultLanguage);
-    setVoiceId(suggested.voiceInternalId ?? "");
+    const d = defaultVoiceLanguageSettings(primaryLanguage);
+    setDefaultLanguage(d.defaultLanguage as SarvamLanguageName);
+    setExtras(
+      d.allowedLanguages.filter(
+        (l) => l !== d.defaultLanguage && !ALWAYS_ALLOWED.includes(l as SarvamLanguageName),
+      ) as SarvamLanguageName[],
+    );
+    setAutoSwitch(d.autoLanguageSwitch);
+    setVoiceId(d.voiceInternalId);
   }, [settings, state.data, primaryLanguage]);
   useEffect(() => {
     if (!settings) return;
@@ -164,7 +170,7 @@ export function VoiceLanguagePanel({ orgId }: { orgId: string }) {
 
           <fieldset className="space-y-2">
             <legend className="font-medium">
-              Extra regional languages (up to {MAX_EXTRA_REGIONAL}; English and Hindi are always
+              Regional languages (all are on for a new customer; English and Hindi are always
               included)
             </legend>
             <div className="flex flex-wrap gap-3">
@@ -176,7 +182,6 @@ export function VoiceLanguagePanel({ orgId }: { orgId: string }) {
                   <label key={l.name} className="flex items-center gap-1.5">
                     <Checkbox
                       checked={on}
-                      disabled={!on && extras.length >= MAX_EXTRA_REGIONAL}
                       onCheckedChange={(v) => toggleExtra(l.name, v === true)}
                     />
                     {l.name}
@@ -185,6 +190,12 @@ export function VoiceLanguagePanel({ orgId }: { orgId: string }) {
               })}
             </div>
             <p className="text-muted-foreground">Agent languages: {allowed.join(", ")}</p>
+            {autoSwitch && allowed.some((l) => NO_SWITCH_TOOL_TARGET.includes(l)) ? (
+              <p className="text-xs text-muted-foreground">
+                Sarvam understands and detects {NO_SWITCH_TOOL_TARGET.join(", ")}, but its
+                language-switch tool cannot switch into it mid-call.
+              </p>
+            ) : null}
           </fieldset>
 
           <label className="block space-y-1">
