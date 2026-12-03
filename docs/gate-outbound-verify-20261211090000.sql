@@ -5,7 +5,7 @@ begin transaction read only;
 SELECT json_build_object(
   'all_pass', (SELECT system_identifier::text FROM pg_control_system()) = '7678069749886157684'
     AND (SELECT max(version) FROM supabase_migrations.schema_migrations) = '20261211090000'
-    AND (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '20261211090000') = '9364da15d9a1bde79144e0ebde3f20fb'
+    AND (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '20261211090000') = '3c400515fdedb8dbf273148e28f1f30a'
     AND ((SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, '-'), ',' ORDER BY column_name)
         FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'sarvam_mcp_connections'
          AND column_name IN ('id', 'client_id', 'redirect_uri', 'encrypted_tokens', 'access_expires_at', 'connected_by', 'connected_at', 'last_error', 'updated_at'))

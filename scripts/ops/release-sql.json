@@ -5,7 +5,9 @@
     "6a7a7cc7272ccf52617c8e18 ALTER TABLE public.sarvam_mcp_connections ENABLE ROW LEVEL SECURITY",
     "b132d522d05607e1b59c0cc5 ALTER TABLE public.sarvam_mcp_oauth_states ENABLE ROW LEVEL SECURITY",
     "79d7a3b374c3e7313862d290 REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated",
-    "f9cbe61139d3c7ba594360b3 REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated"
+    "f9cbe61139d3c7ba594360b3 REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated",
+    "a21ef7f1067c6ca14f2ae42d GRANT SELECT, INSERT, UPDATE, DELETE ON public.sarvam_mcp_connections TO service_role",
+    "7a1b9bf37de9b0cab29c0b1d GRANT SELECT, INSERT, UPDATE, DELETE ON public.sarvam_mcp_oauth_states TO service_role"
   ],
   "docs/production-rollback-20261211090000-sarvam-mcp-connection.sql": [
     "eb7f704e6bdb62d932eb80c8 DROP TABLE IF EXISTS public.sarvam_mcp_oauth_states",
@@ -22,13 +24,15 @@
     "b132d522d05607e1b59c0cc5 ALTER TABLE public.sarvam_mcp_oauth_states ENABLE ROW LEVEL SECURITY",
     "79d7a3b374c3e7313862d290 REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated",
     "f9cbe61139d3c7ba594360b3 REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated",
-    "701369b1e404ffff51e75c9e INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
-    "65566f10e28c3c78232d3ee0 DO $check$BEGIN IF NOT ((SELECT string_agg(column_name || ':' || data_type || ':' || is_nu",
+    "a21ef7f1067c6ca14f2ae42d GRANT SELECT, INSERT, UPDATE, DELETE ON public.sarvam_mcp_connections TO service_role",
+    "7a1b9bf37de9b0cab29c0b1d GRANT SELECT, INSERT, UPDATE, DELETE ON public.sarvam_mcp_oauth_states TO service_role",
+    "cc51d4952a81692826cd4f29 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "2387fd2d4980be46c2cafa7b DO $check$BEGIN IF NOT ((SELECT string_agg(column_name || ':' || data_type || ':' || is_nu",
     "c6fa6ac23f24fd9d17a0bac7 SELECT json_build_object( 'applied', '20261211090000', 'system_identifier', (SELECT system"
   ],
   "docs/gate-outbound-verify-20261211090000.sql": [
     "4446d71319685acdbe42439f begin transaction read only",
-    "5d35c023a81df1c1dbad4b79 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "4ad1dae591f8e0b1ece5311b SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
     "da25480fb483e6ce3d30f1a1 rollback"
   ],
   "docs/gate-outbound-rollback-20261211090000.sql": [

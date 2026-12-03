@@ -29,3 +29,5 @@ ALTER TABLE public.sarvam_mcp_connections ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sarvam_mcp_oauth_states ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated;
 REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.sarvam_mcp_connections TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.sarvam_mcp_oauth_states TO service_role;
