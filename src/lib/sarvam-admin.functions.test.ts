@@ -106,22 +106,32 @@ describe("setSarvamAppMapping — duplicate app ID rejected, audited, validated"
   });
 });
 
+// The row logic is shared with the automatic provisioning pass (sarvam-connection-row.server.ts).
+const rowSrc = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "sarvam-connection-row.server.ts"),
+  "utf8",
+);
+
 describe("registerTelephonyConnection — duplicate connection rejected, upserts per (org, provider)", () => {
   const fnSrc = extractFn("registerTelephonyConnection");
 
+  test("uses the shared row helper with the service-role client and the caller's org", () => {
+    assert.match(fnSrc, /registerSarvamConnectionRow\(supabaseAdmin, \{\s*orgId: data\.orgId/);
+  });
+
   test("looks up an existing row by (organization_id, provider='sarvam') before deciding insert vs update", () => {
-    assert.match(fnSrc, /\.eq\("organization_id", data\.orgId\)/);
-    assert.match(fnSrc, /\.eq\("provider", "sarvam"\)/);
+    assert.match(rowSrc, /\.eq\("organization_id", input\.orgId\)/);
+    assert.match(rowSrc, /\.eq\("provider", "sarvam"\)/);
   });
 
   test("translates the unique-index violation (23505) into a clear, non-leaking error on both the insert and update paths", () => {
-    const occurrences = [...fnSrc.matchAll(/code.*===\s*"23505"/g)];
+    const occurrences = [...rowSrc.matchAll(/code.*===\s*"23505"/g)];
     assert.equal(
       occurrences.length,
       2,
       "expected the 23505 check on both the update-existing and insert-new branches",
     );
-    assert.match(fnSrc, /already registered for this customer/i);
+    assert.match(rowSrc, /already registered for this customer/i);
   });
 
   test("writes an audit record", () => {
@@ -295,10 +305,9 @@ describe("admin dashboard outbound call + call detail", () => {
       helper,
       /\.eq\("organization_id", before\.organization_id\)\s*\.is\("agent_config_id", null\)/,
     );
-    const connection = extractFn("registerTelephonyConnection");
     assert.match(
-      connection,
-      /\.eq\("organization_id", data\.orgId\)\s*\.eq\("provider", "sarvam"\)\s*\.is\("connection_id", null\)/,
+      rowSrc,
+      /\.eq\("organization_id", input\.orgId\)\s*\.eq\("provider", "sarvam"\)\s*\.is\("connection_id", null\)/,
     );
   });
 });
