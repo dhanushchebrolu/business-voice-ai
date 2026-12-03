@@ -341,15 +341,22 @@ export async function notifyVoiceAgentLive(
         .eq("organization_id", organizationId)
         .maybeSingle()
     : { data: null };
+  const body = number?.e164
+    ? `Calls to ${number.e164} are now answered by your AI receptionist.`
+    : "Your AI receptionist now answers your business calls.";
   const { error: insertError } = await admin.from("notifications").insert({
     organization_id: organizationId,
     kind: VOICE_AGENT_LIVE_KIND,
     title: "Your AI receptionist is live",
-    body: number?.e164
-      ? `Calls to ${number.e164} are now answered by your AI receptionist.`
-      : "Your AI receptionist now answers your business calls.",
+    body,
   });
   if (insertError) throw insertError;
+  // The email goes with the first in-app notice only; a failed send is logged, never fatal.
+  const { emailVoiceAgentLive } = await import("./customer-email.server.ts");
+  await emailVoiceAgentLive(admin, organizationId, body).then(
+    (r) => r.skipped && console.warn("provisioning_runs:email_skipped", organizationId, r.skipped),
+    (e) => console.error("provisioning_runs:email_failed", organizationId, (e as Error).message),
+  );
   return true;
 }
 

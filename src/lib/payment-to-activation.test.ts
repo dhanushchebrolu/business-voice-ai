@@ -142,6 +142,127 @@ describe("payment to activation (simulated Sarvam)", () => {
     assert.equal(w.notes().length, 1, "still notified once");
   });
 
+  test("no number and no connection yet: pool number, shared connection, agent, activation, in-app notice and email", async () => {
+    const w = paidCustomer();
+    // The customer has neither: the number waits in the pool, no connection is registered.
+    Object.assign(
+      w.db.tables["phone_numbers"]!.find(
+        (n) => n["organization_id"] === ORG && n["provider"] === "sarvam",
+      )!,
+      { organization_id: null, status: "available", sarvam_number_confirmed_at: null },
+    );
+    w.db.tables["telephony_connections"] = w.db.tables["telephony_connections"]!.filter(
+      (c) => c["organization_id"] !== ORG,
+    );
+    // Sarvam telephony: the number is in the provider account behind the shared connection.
+    const onboarded = new Set<string>();
+    const telephony = {
+      call: async (tool: string, args: Record<string, unknown>) => {
+        const p = (args["params"] ?? {}) as { phone_numbers?: string[] };
+        if (args["operation"] === "check_numbers")
+          return { deployable: (p.phone_numbers ?? []).filter((n) => onboarded.has(n)) };
+        if (args["operation"] === "list_numbers")
+          return {
+            items: w.db.tables["phone_numbers"]!.map((n) => ({ phone_number: n["e164"] })),
+          };
+        if (tool === "configure_endpoint") {
+          for (const n of args["phone_numbers"] as string[]) onboarded.add(n);
+          return { ok: true };
+        }
+        throw new Error(`unexpected ${tool}`);
+      },
+    } as never;
+    // The owner, and the email provider (Resend) behind a stubbed fetch.
+    w.db.tables["organization_members"] = [
+      { id: "m1", organization_id: ORG, user_id: USER, role: "owner" },
+    ];
+    (w.db.client as { auth?: unknown }).auth = {
+      admin: {
+        getUserById: async (id: string) => ({
+          data: { user: id === USER ? { email: "owner@example.test" } : null },
+        }),
+      },
+    };
+    const emails: { to: string[]; subject: string; key: string | null }[] = [];
+    const realFetch = globalThis.fetch;
+    const env = { key: process.env["RESEND_API_KEY"], from: process.env["EMAIL_FROM"] };
+    process.env["RESEND_API_KEY"] = "test-key";
+    process.env["EMAIL_FROM"] = "ClickAI <hello@example.test>";
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      assert.equal(url, "https://api.resend.com/emails");
+      const b = JSON.parse(String(init.body));
+      const h = new Headers(init.headers);
+      emails.push({ to: b.to, subject: b.subject, key: h.get("idempotency-key") });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    try {
+      const { autoPrepareNumbers } = await import("./number-automation.server.ts");
+      const numbers = () =>
+        autoPrepareNumbers(w.db.client, {
+          deps: {
+            mode: "pool",
+            sharedConnectionId: "conn-shared",
+            buy: async () => assert.fail("the pool has a number"),
+            assign: async (numberId, orgId) => {
+              Object.assign(
+                w.db.tables["phone_numbers"]!.find((n) => n["id"] === numberId)!,
+                {
+                  organization_id: orgId,
+                  status: "provisioning",
+                },
+              );
+            },
+            connect: async () => ({ mcp: telephony, actor: USER }),
+          },
+        });
+      // What the per-minute job does: sweep, then numbers, then the agent builder.
+      const tick = async (min: number) => {
+        await w.sweep(at(min));
+        await numbers();
+        return w.autoBuild(at(min));
+      };
+      await startProvisioningFromPayment(w.db.client, {
+        organizationId: ORG,
+        paymentId: "pay-1",
+        now: T0,
+      });
+      let built = false;
+      for (let min = 1; min <= 12 && !built; min++)
+        built = (await tick(min)).built.some(
+          (b) => b.outcome === "waiting_for_console_credentials",
+        );
+      assert.ok(built, `reached the console step (job at ${String(w.job()["current_step"])})`);
+      assert.equal(emails.length, 0, "no email before the agent is live");
+
+      // The one manual step: the credential is selected in the Sarvam console.
+      w.sarvam.selectInConsole(w.sarvam.agents[0]!.app_id, w.sarvam.secrets[0]!.id);
+      for (let min = 20; min <= 40 && w.job()["status"] !== "succeeded"; min += 6) await tick(min);
+      assert.equal(w.job()["status"], "succeeded", JSON.stringify(w.job()["diagnostics"]));
+      const mine = w.db.tables["phone_numbers"]!.find((n) => n["organization_id"] === ORG)!;
+      assert.equal(mine["status"], "active");
+      assert.ok(onboarded.has(String(mine["e164"])), "onboarded in Sarvam");
+      assert.equal(w.notes().length, 1);
+      assert.deepEqual(emails, [
+        {
+          to: ["owner@example.test"],
+          subject: "Your AI receptionist is live",
+          key: `voice-agent-live/${ORG}/owner@example.test`,
+        },
+      ]);
+      // A later pass never emails again.
+      await tick(60);
+      assert.equal(emails.length, 1);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of [
+        ["RESEND_API_KEY", env.key],
+        ["EMAIL_FROM", env.from],
+      ] as const)
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+  });
+
   test("duplicate webhooks for one payment, and a second payment, share one job", async () => {
     const w = paidCustomer();
     const a = await startProvisioningFromPayment(w.db.client, {
@@ -271,6 +392,12 @@ describe("payment to activation (simulated Sarvam)", () => {
       event("p3"),
     );
     await processRazorpayPlatformEvent(admin({ found: false }), event("p4"));
+    // A failed payment and a refund never start provisioning.
+    for (const name of ["payment.failed", "refund.processed", "refund.failed"])
+      await processRazorpayPlatformEvent(admin({ ...base, purpose: "setup_fee" }), {
+        ...event("p5"),
+        event: name,
+      }).catch(() => undefined);
     assert.deepEqual(queuedFor, ["org_paid"]);
   });
 });
