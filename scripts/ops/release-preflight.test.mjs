@@ -86,7 +86,7 @@ test("a tampered release is refused and none of its code is run", () => {
     const tampered = io({
       repin,
       edits: {
-        "docs/gate-outbound-execute-20261211090000.sql": swap(
+        "docs/gate-outbound-execute-20261215090000.sql": swap(
           "'7678069749886157684'",
           "'1111111111111111111'",
         ),
@@ -177,7 +177,7 @@ test("a rollback is allowed only to a commit with the release and unchanged safe
 test("what runs: the generator, both fallbacks and every safety test", () => {
   const stale = release(
     {
-      "supabase/migrations/20261211090000_sarvam_mcp_connection.sql": (t) => `${t}\n-- x`,
+      "supabase/migrations/20261215090000_sarvam_agent_events_detail_update.sql": (t) => `${t}\n-- x`,
     },
     { repin: true },
   );

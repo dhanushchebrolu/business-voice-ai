@@ -491,6 +491,27 @@ GATES[20261214090000] = {
   newColumns: { leads: HANDOFF_COLS },
 };
 
+// The running Worker already needs this grant (completeDueLead), so it applies at any time.
+const eventsCol = (role, col) =>
+  `has_column_privilege('${role}', 'public.sarvam_agent_events', '${col}', 'UPDATE')`;
+GATES[20261215090000] = {
+  name: "sarvam_agent_events_detail_update",
+  previous: "20261214090000",
+  rollback: "docs/production-rollback-20261215090000-sarvam-agent-events-detail-update.sql",
+  extraTables: [...SETUP_TABLES],
+  outboundPrecondition: false,
+  approval: true,
+  absent: `NOT ${eventsCol("service_role", "detail")}`,
+  present: `${eventsCol("service_role", "detail")}
+     AND NOT has_table_privilege('service_role', 'public.sarvam_agent_events', 'UPDATE')
+     AND NOT ${eventsCol("service_role", "kind")}
+     AND NOT ${eventsCol("service_role", "status")}
+     AND NOT ${eventsCol("service_role", "organization_id")}
+     AND NOT has_any_column_privilege('anon', 'public.sarvam_agent_events', 'UPDATE')
+     AND NOT has_any_column_privilege('authenticated', 'public.sarvam_agent_events', 'UPDATE')`,
+  newColumns: {},
+};
+
 const VERSION = process.argv[2];
 const gate = GATES[VERSION];
 if (!gate) throw new Error(`no gate described for ${VERSION}`);

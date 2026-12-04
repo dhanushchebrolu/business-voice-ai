@@ -80,10 +80,10 @@ describe("SQL is split into statements as PostgreSQL reads it", () => {
 });
 
 const M = {
-  store: "supabase/migrations/20261211090000_sarvam_mcp_connection.sql",
+  store: "supabase/migrations/20261215090000_sarvam_agent_events_detail_update.sql",
 };
 const gate = (kind, v) => `docs/gate-outbound-${kind}-${v}.sql`;
-const EXEC = gate("execute", "20261211090000");
+const EXEC = gate("execute", "20261215090000");
 const UNDOCUMENTED = /SQL that is not documented/;
 const GONE =
   /documented SQL is missing or changed|SQL that is not documented|repeated or out of order/;
@@ -98,18 +98,18 @@ describe("migration gate integrity", () => {
 
   test("an unexpected gate, rollback or migration file is refused", () => {
     for (const path of [
-      "docs/gate-outbound-execute-20261213090000.sql",
-      "docs/gate-outbound-cleanup-20261213090000.sql",
-      "docs/production-rollback-20261213090000-second.sql",
+      "docs/gate-outbound-execute-20261216090000.sql",
+      "docs/gate-outbound-cleanup-20261216090000.sql",
+      "docs/production-rollback-20261216090000-second.sql",
     ])
       refused({ [path]: "SELECT 1;" }, sqlProblems, /unexpected release SQL file/);
     refused(
-      { "supabase/migrations/20261213090000_more.sql": "SELECT 1;" },
+      { "supabase/migrations/20261216090000_more.sql": "SELECT 1;" },
       sqlProblems,
       /pending migrations are/,
     );
     refused(
-      { "supabase/migrations/20261210500000_between.sql": "SELECT 1;" },
+      { "supabase/migrations/20261214500000_between.sql": "SELECT 1;" },
       sqlProblems,
       /pending migrations are/,
     );
@@ -119,8 +119,8 @@ describe("migration gate integrity", () => {
     refused(
       {
         [EXEC]: swap(
-          "IS DISTINCT FROM '20261210090000' THEN",
-          "IS DISTINCT FROM '20261209100000' THEN",
+          "IS DISTINCT FROM '20261214090000' THEN",
+          "IS DISTINCT FROM '20261212090000' THEN",
         ),
       },
       sqlProblems,
@@ -130,7 +130,7 @@ describe("migration gate integrity", () => {
 
   test("a gate left stale by a changed migration, rollback or generator is refused", () => {
     const stale = (edits) => text(gateProblems(release(edits, { repin: true })));
-    assert.match(stale({ [M.store]: append("-- note") }), /execute-20261211090000.*generator/);
+    assert.match(stale({ [M.store]: append("-- note") }), /execute-20261215090000.*generator/);
     assert.match(stale({ [gate("verify", PENDING[0])]: append("-- note") }), /generator/);
     assert.match(
       stale({
@@ -170,17 +170,9 @@ describe("dangerous SQL tampering", () => {
   const cases = [
     ["a DELETE", M.store, append("DELETE FROM public.operator_bridge_tokens;")],
     ["a DROP", M.store, append("DROP TABLE public.businesses CASCADE;")],
-    ["a privilege granted", M.store, append("GRANT ALL ON public.sarvam_mcp_connections TO anon;")],
-    [
-      "a privilege no longer revoked",
-      M.store,
-      swap("REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated;", ""),
-    ],
-    [
-      "row level security no longer enabled",
-      M.store,
-      swap("ALTER TABLE public.sarvam_mcp_oauth_states ENABLE ROW LEVEL SECURITY;", ""),
-    ],
+    ["a privilege granted", M.store, append("GRANT ALL ON public.sarvam_agent_events TO anon;")],
+    ["the reviewed grant removed", M.store, swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", "")],
+    ["the grant widened to every column", M.store, swap("GRANT UPDATE (detail)", "GRANT UPDATE")],
     [
       "a disabled trigger",
       M.store,
@@ -189,12 +181,9 @@ describe("dangerous SQL tampering", () => {
     [
       "a statement commented out",
       M.store,
-      swap(
-        "REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated;",
-        "/* REVOKE ALL ON public.sarvam_mcp_oauth_states FROM anon, authenticated; */",
-      ),
+      swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", "/* GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role; */"),
     ],
-    ["a weakened constraint", M.store, swap("CHECK (id = 'default')", "CHECK (true)")],
+    ["the grant given to another role", M.store, swap("TO service_role;", "TO service_role, anon;")],
     [
       "an extra statement hidden after a comment mark in a string",
       M.store,
@@ -209,11 +198,8 @@ describe("dangerous SQL tampering", () => {
     for (const edit of [
       swap("\nDO $check$", "\nDELETE FROM public.organizations;\nDO $check$"),
       swap("\nDO $check$", "\nALTER TABLE public.phone_numbers DISABLE TRIGGER ALL;\nDO $check$"),
-      swap(
-        "REVOKE ALL ON public.sarvam_mcp_connections FROM anon, authenticated;",
-        "GRANT ALL ON public.sarvam_mcp_connections TO anon;",
-      ),
-      swap("RAISE EXCEPTION 'GATE_20261211090000_CHECK: existing", "RAISE NOTICE 'x: existing"),
+      swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", "GRANT ALL ON public.sarvam_agent_events TO anon;"),
+      swap("RAISE EXCEPTION 'GATE_20261215090000_CHECK: existing", "RAISE NOTICE 'x: existing"),
     ])
       refused({ [EXEC]: edit }, sqlProblems, GONE);
   });
@@ -283,7 +269,7 @@ describe("database and approval guards (checked even with the documented list re
   });
 
   test("a verification script that could write is refused", () => {
-    const path = gate("verify", "20261211090000");
+    const path = gate("verify", "20261215090000");
     refused(
       { [path]: swap("begin transaction read only;", "begin;") },
       sqlProblems,
