@@ -85,10 +85,23 @@ Plus an index for the follow-up list.
   - A repeated or retried call updates the same row.
   - A different second question on the same call is appended.
   - A repeated or later save never takes `attempted`, `failed` or Sarvam's result back to
-    `not_attempted`, and the same transfer asked for twice is counted once.
-  - After a reported failure, a new transfer starts only when the caller asks again and ClickAI
-    can transfer: the lead moves `failed` → `attempted` and `transfer_attempts` goes up, by a
-    conditional update on the state just read (a concurrent request loses and does not transfer).
+    `not_attempted`. The save itself never starts a transfer or records a failure.
+  - **Each transfer is named by its attempt count.** Every `save_enquiry` reply carries
+    `transfer_attempt` (the lead's count), which Sarvam saves into the agent variable
+    `handoff_transfer_attempt` (not editable by the model) and sends back on the next
+    `save_enquiry`. A transfer starts only when the count sent equals the lead's count and the lead
+    is `not_attempted` (first) or `failed` (the caller asked again after a failure): the lead moves
+    to `attempted` and `transfer_attempts` goes up. A failure is recorded only for the attempt
+    under way, by its count.
+  - So a delayed duplicate of an earlier request (it carries an older count), a repeat while a
+    transfer is under way (the lead is `attempted`), or a delayed failure report of an earlier
+    attempt starts nothing and changes no transfer state; its enquiry is still saved on the same
+    lead. Both writes are conditional on the state just read and must change exactly one row, so of
+    concurrent requests at most one starts a transfer.
+  - An agent built before the variable sends no count: its first transfer works, a retry never
+    starts, and its failure reports are not recorded (the lead stays `attempted` until the sweep).
+  - Trade-off: if Sarvam retries a request whose reply was lost, the retry is treated as a
+    duplicate and the caller hears the saved-enquiry line instead of being transferred.
   - A callback lead on the same call is enriched, not duplicated.
 - **Bounded retries:** 3 attempts on transient errors or thrown errors. A constraint error is final.
   Every attempt is audited in `sarvam_agent_events` (kind `handoff`).
@@ -189,8 +202,9 @@ transferred only after the owner verifies the number.
 - Switching transfer on changes the fingerprint, so the provisioning page shows the agent out of
   date.
 - The upgrade runs per agent, supervised, on its draft:
-  - the variable;
-  - `save_enquiry` with `transfer_ready: true`;
+  - the variables `handoff_transfer_number` and `handoff_transfer_attempt`;
+  - `save_enquiry` with `transfer_ready: true`, the `transfer_attempt` body value from
+    `handoff_transfer_attempt`, and both `save_to_variables` entries;
   - `call_transfer_config`;
   - the transfer prompt.
 - Then: chat test, commit, and move the deployment (paused only for the switch).
@@ -203,10 +217,14 @@ live deployment stays on v3.
   - `call_transfer_config` is blind and dynamic to `handoff_transfer_number`, which turns
     `call_transfer` on;
   - the three transfer lines of the prompt (sha `716ca9f2bf682592`).
-- **Not done:** `save_enquiry` still sends `transfer_ready: false`. Sarvam's MCP refuses to save a
-  tool that has a credential attached, and saving it without one would detach the auth.
-  - Flip that one static value in the Sarvam console (tool `save_enquiry`, body `transfer_ready`
-    → `true`), and keep the credential selected.
+- **Not done:** `save_enquiry` still sends `transfer_ready: false`, and draft v4 predates the
+  attempt count. Sarvam's MCP refuses to save a tool that has a credential attached, and saving it
+  without one would detach the auth.
+  - In the Sarvam console (tool `save_enquiry`), keeping the credential selected: set
+    `transfer_ready` → `true`, add the body value `transfer_attempt` from the agent variable
+    `handoff_transfer_attempt` (created first, initial value empty (read as 0), not agent-updatable), and add the
+    `save_to_variables` entry `transfer_attempt` → `handoff_transfer_attempt`.
+  - Without the attempt count the pilot still makes a first transfer, but never a retry.
   - Until then ClickAI never answers CONNECT NOW, so the draft cannot transfer even if it is
     committed.
 

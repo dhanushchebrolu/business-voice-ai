@@ -105,6 +105,10 @@
       "defaultValue": ""
     },
     {
+      "name": "handoff_transfer_attempt",
+      "defaultValue": ""
+    },
+    {
       "name": "clickai_call_id",
       "defaultValue": ""
     }
@@ -653,6 +657,13 @@
             "name": "transfer_ready",
             "type": "static",
             "value": "false"
+          },
+          {
+            "name": "transfer_attempt",
+            "type": "agent_variable",
+            "value": {
+              "variable_name": "handoff_transfer_attempt"
+            }
           }
         ],
         "on_failure": "I couldn't save your enquiry just now. Please call the business directly on the number I can give you.",
@@ -662,6 +673,10 @@
           {
             "response_path": "transfer_number",
             "variable_name": "handoff_transfer_number"
+          },
+          {
+            "response_path": "transfer_attempt",
+            "variable_name": "handoff_transfer_attempt"
           }
         ]
       }

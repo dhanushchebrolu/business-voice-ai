@@ -7,7 +7,7 @@ export function handoffSummary(lead: {
   handoff_at?: string | null;
   handoff_consent?: string | null;
   transfer_outcome?: string | null;
-  /** Transfers started on the call; every one before the last failed (markTransferAttempted). */
+  /** Transfers started on the call; every one before the last failed (startTransferAttempt). */
   transfer_attempts?: number | null;
 }): string | null {
   if (!lead.handoff_at) return null;

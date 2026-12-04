@@ -14,6 +14,7 @@ import { buildUniversalAgentConfig } from "./universal-agent-config.ts";
 import { buildSarvamAgentPrompt } from "./sarvam-agent-prompt.ts";
 import {
   CALL_TRANSFER_CONFIG,
+  HANDOFF_ATTEMPT_VARIABLE,
   HANDOFF_TRANSFER_VARIABLE,
   SAVE_ENQUIRY_TEMPLATE,
   clickAiToolDefinitions,
@@ -228,7 +229,17 @@ describe("every agent and template gets the same transfer, with no number in it"
         assert.equal(body.find((b) => b["name"] === "transfer_ready")!["value"], "true");
         assert.deepEqual(save.connectorConfig["save_to_variables"], [
           { response_path: "transfer_number", variable_name: HANDOFF_TRANSFER_VARIABLE },
+          { response_path: "transfer_attempt", variable_name: HANDOFF_ATTEMPT_VARIABLE },
         ]);
+        // The attempt count goes back to ClickAI from the agent variable, never from the model.
+        assert.deepEqual(
+          body.find((b) => b["name"] === "transfer_attempt"),
+          {
+            name: "transfer_attempt",
+            type: "agent_variable",
+            value: { variable_name: HANDOFF_ATTEMPT_VARIABLE },
+          },
+        );
         const all = JSON.stringify({ tools, CALL_TRANSFER_CONFIG });
         for (const t of TEAMS) if (t) assert.ok(!all.includes(t.slice(3)), `${type}: no number`);
         const prompt = buildSarvamAgentPrompt({

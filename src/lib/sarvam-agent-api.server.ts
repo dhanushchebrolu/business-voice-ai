@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   agentRef,
+  HANDOFF_ATTEMPT_VARIABLE,
   HANDOFF_TRANSFER_VARIABLE,
   SAVE_ENQUIRY_TEMPLATE,
 } from "./sarvam-agent-tools-spec.ts";
@@ -15,10 +16,13 @@ import { normalizeCustomerPhone } from "./phone-number.ts";
 import {
   destinationSha,
   handoffDecision,
-  markTransferAttempted,
   parseConsent,
+  parseTransferAttempt,
+  recordTransferFailed,
   saveHandoffEnquiry,
+  startTransferAttempt,
   transferDestinationFor,
+  transferStateOf,
   type TransferDestination,
 } from "./handoff-enquiry.server.ts";
 import { UNRESOLVED_SARVAM_STATUSES } from "./sarvam-call-review.ts";
@@ -1557,7 +1561,9 @@ export async function handleSarvamAgentRequest(
         question,
         reason: str(body, "reason", 200) ?? null,
         consent,
-        outcome: pending.outcome,
+        // Never a transfer state: a transfer is started, or its failure recorded, below, by the
+        // attempt the request names; the save alone never changes one.
+        outcome: "not_attempted",
         at: now,
       });
       if (!saved) {
@@ -1569,24 +1575,55 @@ export async function handleSarvamAgentRequest(
         });
         return reply(false, pending, null, { error: { code: "ENQUIRY_NOT_SAVED" } });
       }
-      // 2. Only now the transfer destination; any failure on the way leaves the saved enquiry as is.
-      const destination = await readDestination();
-      let decision = decide(destination);
-      if (
-        decision.transfer === "start" &&
-        !(await markTransferAttempted(deps.supabaseAdmin, leadId, auth.organizationId))
-      ) {
-        destinationUnavailable = true;
-        decision = pending;
+      // 2. The lead's transfer state, then only the attempt this request names: the count ClickAI
+      // last gave the agent (handoff_transfer_attempt), so a delayed duplicate of an earlier
+      // request, or a repeat while a transfer is under way, never starts another transfer or
+      // marks a later one failed. Any failure on the way leaves the saved enquiry as is.
+      const sentAttempt = parseTransferAttempt(body["transfer_attempt"]);
+      const db = deps.supabaseAdmin;
+      const state =
+        consent === "accepted" ? await transferStateOf(db, leadId, auth.organizationId) : null;
+      let attempts = state?.attempts ?? null;
+      let decision = pending;
+      let destination: TransferDestination = { number: null, verified: false };
+      const attemptEvidence: Record<string, unknown> = { sent_attempt: sentAttempt };
+      if (transferFailed) {
+        attemptEvidence["failure_recorded"] = state
+          ? await recordTransferFailed(db, leadId, auth.organizationId, state, sentAttempt)
+          : false;
+      } else if (wantsTransfer) {
+        destination = await readDestination();
+        decision = decide(destination);
+        if (decision.transfer === "start") {
+          const started = state
+            ? await startTransferAttempt(db, leadId, auth.organizationId, state, sentAttempt)
+            : null;
+          if (started) attempts = started.attempts;
+          if (!started?.started) {
+            decision = pending;
+            attemptEvidence["transfer_refused"] = !state
+              ? "state_unavailable"
+              : sentAttempt !== state.attempts
+                ? "stale_attempt"
+                : "not_waiting";
+          }
+        }
       }
       const transferNumber = decision.transfer === "start" ? destination.number : null;
       await audit(deps, auth, "handoff", "ok", interactionId, {
         lead_id: leadId,
         consent,
         transfer_outcome: decision.outcome,
+        ...attemptEvidence,
+        ...(attempts === null ? {} : { attempts }),
         ...(await evidenceOf(transferNumber, destination.verified)),
       });
-      return reply(true, decision, transferNumber);
+      return reply(
+        true,
+        decision,
+        transferNumber,
+        attempts === null ? {} : { transfer_attempt: String(attempts) },
+      );
     }
 
     if (tool === "request_callback") {
@@ -2036,6 +2073,8 @@ function inboundToolConfiguration(
       })),
       // Filled by save_enquiry at the handoff, read by the platform call transfer.
       { name: HANDOFF_TRANSFER_VARIABLE, defaultValue: "" },
+      // The call's transfer attempt count, from save_enquiry, sent back on the next save_enquiry.
+      { name: HANDOFF_ATTEMPT_VARIABLE, defaultValue: "" },
     ],
     outputVariables: [
       {

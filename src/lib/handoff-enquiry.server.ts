@@ -174,47 +174,119 @@ export async function saveHandoffEnquiry(db: Client, e: HandoffEnquiry): Promise
   return false;
 }
 
+/** The transfer state of the call's lead: its latest attempt's result and how many were started. */
+export interface TransferState {
+  outcome: string | null;
+  attempts: number;
+}
+
 /**
- * Marks the call's already-saved lead as having a transfer started, right before ClickAI tells the
- * agent to transfer, and counts the attempt (transfer_attempts). A first transfer starts from
- * not_attempted; another one only after the previous one was reported failed, so every attempt
- * before the last failed and transfer_outcome is always the latest attempt's. The same transfer
- * asked for again (still attempted) is not counted twice. A lead in any other state (a result
- * from Sarvam's record) is not transferred. Returns false on any error, or when the lead changed
- * meanwhile, so the caller does not transfer; the enquiry is untouched either way.
+ * The attempt count the agent sent back (its handoff_transfer_attempt variable, which only
+ * ClickAI sets). Missing means 0: an agent built before the variable can still make a first
+ * transfer, never a retry. Anything that is not a whole number never matches a lead.
  */
-export async function markTransferAttempted(
+export function parseTransferAttempt(v: unknown): number {
+  const s = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
+  if (!s) return 0;
+  return /^\d{1,4}$/.test(s) ? Number(s) : -1;
+}
+
+/**
+ * Reads the saved lead's transfer state. Null on any error (for example the database before
+ * 20261216090000): the caller then starts no transfer and records nothing; the enquiry stays.
+ */
+export async function transferStateOf(
   db: Client,
   leadId: string,
   organizationId: string,
-): Promise<boolean> {
+): Promise<TransferState | null> {
   try {
-    const { data: lead, error: readError } = await db
+    const { data, error } = await db
       .from("leads")
       .select("transfer_outcome, transfer_attempts")
       .eq("id", leadId)
       .eq("organization_id", organizationId)
       .maybeSingle();
-    if (readError || !lead) {
-      if (readError) console.error("handoff:mark_attempted_failed", { error: readError.message });
-      return false;
+    if (error || !data) {
+      if (error) console.error("handoff:transfer_state_failed", { error: error.message });
+      return null;
     }
-    if (lead.transfer_outcome === "attempted") return true;
-    if (lead.transfer_outcome !== "not_attempted" && lead.transfer_outcome !== "failed")
-      return false;
+    return { outcome: data.transfer_outcome, attempts: data.transfer_attempts };
+  } catch (err) {
+    console.error("handoff:transfer_state_failed", { error: (err as Error).message });
+    return null;
+  }
+}
+
+/**
+ * Starts the call's next transfer on its already-saved lead, right before ClickAI tells the agent
+ * to transfer: moves it to "attempted" and counts the attempt (transfer_attempts).
+ *
+ * Only a request that carries the lead's current count (`sentAttempt`, the count ClickAI last
+ * gave the agent) and finds the lead waiting starts one: a first transfer from not_attempted, a
+ * retry only after the previous one was reported failed. A delayed duplicate of an earlier
+ * request carries an older count, and a repeat while a transfer is under way finds it
+ * "attempted": neither starts another. The update is conditional on the state that was read and
+ * must change exactly one row, so of concurrent requests at most one starts a transfer. Every
+ * attempt before the last therefore failed, and transfer_outcome is the latest attempt's.
+ * Returns the count after this request, and whether this request started the transfer.
+ */
+export async function startTransferAttempt(
+  db: Client,
+  leadId: string,
+  organizationId: string,
+  state: TransferState,
+  sentAttempt: number,
+): Promise<{ started: boolean; attempts: number }> {
+  const unchanged = { started: false, attempts: state.attempts };
+  if (sentAttempt !== state.attempts) return unchanged;
+  if (state.outcome !== "not_attempted" && state.outcome !== "failed") return unchanged;
+  try {
     const { data, error } = await db
       .from("leads")
-      .update({ transfer_outcome: "attempted", transfer_attempts: lead.transfer_attempts + 1 })
+      .update({ transfer_outcome: "attempted", transfer_attempts: state.attempts + 1 })
       .eq("id", leadId)
       .eq("organization_id", organizationId)
-      // Only from the state just read: a concurrent attempt or report wins, and this one stops.
-      .eq("transfer_outcome", lead.transfer_outcome)
-      .eq("transfer_attempts", lead.transfer_attempts)
+      .eq("transfer_outcome", state.outcome)
+      .eq("transfer_attempts", state.attempts)
       .select("id");
-    if (error) console.error("handoff:mark_attempted_failed", { error: error.message });
+    if (error) console.error("handoff:start_attempt_failed", { error: error.message });
+    return !error && data?.length === 1
+      ? { started: true, attempts: state.attempts + 1 }
+      : unchanged;
+  } catch (err) {
+    console.error("handoff:start_attempt_failed", { error: (err as Error).message });
+    return unchanged;
+  }
+}
+
+/**
+ * Records that the transfer the agent was told to start failed (it is still on the call and says
+ * so). Only the attempt under way, named by its count: a delayed failure report of an earlier
+ * attempt never marks a later one failed, and a repeated report changes nothing. Conditional, like
+ * startTransferAttempt. Returns whether this request recorded it; errors only mean not recorded.
+ */
+export async function recordTransferFailed(
+  db: Client,
+  leadId: string,
+  organizationId: string,
+  state: TransferState,
+  sentAttempt: number,
+): Promise<boolean> {
+  if (state.outcome !== "attempted" || sentAttempt !== state.attempts) return false;
+  try {
+    const { data, error } = await db
+      .from("leads")
+      .update({ transfer_outcome: "failed" })
+      .eq("id", leadId)
+      .eq("organization_id", organizationId)
+      .eq("transfer_outcome", "attempted")
+      .eq("transfer_attempts", state.attempts)
+      .select("id");
+    if (error) console.error("handoff:record_failed_failed", { error: error.message });
     return !error && data?.length === 1;
   } catch (err) {
-    console.error("handoff:mark_attempted_failed", { error: (err as Error).message });
+    console.error("handoff:record_failed_failed", { error: (err as Error).message });
     return false;
   }
 }
@@ -233,7 +305,6 @@ async function saveOnce(db: Client, e: HandoffEnquiry): Promise<"saved" | "retry
     interaction_id: e.interactionId,
     agent_config_id: e.agentConfigId,
     handoff_consent: e.consent,
-    transfer_outcome: e.outcome,
     handoff_at: e.at.toISOString(),
   };
   if (existing) {
@@ -247,16 +318,9 @@ async function saveOnce(db: Client, e: HandoffEnquiry): Promise<"saved" | "retry
     const { error } = await db
       .from("leads")
       .update({
+        // Never transfer_outcome: a concurrent request may have started a transfer since the read,
+        // and only startTransferAttempt / recordTransferFailed change one, conditionally.
         ...handoff,
-        // Only a reported failure changes a started transfer here: a repeat, or a later
-        // question, never takes "attempted", "failed" or Sarvam's result back to "not_attempted".
-        // A retry after a failure is started by markTransferAttempted, never by this save.
-        transfer_outcome:
-          existing.transfer_outcome &&
-          existing.transfer_outcome !== "not_attempted" &&
-          (e.outcome === "attempted" || e.outcome === "not_attempted")
-            ? (existing.transfer_outcome as TransferOutcome)
-            : e.outcome,
         ...(e.reason ? { unanswered_reason: e.reason.slice(0, 200) } : {}),
         enquiry_question: question.slice(0, 2000) || null,
         ...(existing.name ? {} : e.name ? { name: e.name } : {}),
@@ -264,8 +328,20 @@ async function saveOnce(db: Client, e: HandoffEnquiry): Promise<"saved" | "retry
       })
       .eq("id", e.leadId)
       .eq("organization_id", e.organizationId);
-    if (!error) return "saved";
-    return transient(error) ? "retry" : "failed";
+    if (error) return transient(error) ? "retry" : "failed";
+    // The call's first handoff on a lead another tool created (a callback): it starts waiting.
+    // Only while still unset, so it never overwrites a state written meanwhile. The enquiry is
+    // saved either way; without the state no transfer starts (transferStateOf).
+    if (existing.transfer_outcome === null) {
+      const { error: stateError } = await db
+        .from("leads")
+        .update({ transfer_outcome: e.outcome })
+        .eq("id", e.leadId)
+        .eq("organization_id", e.organizationId)
+        .is("transfer_outcome", null);
+      if (stateError) console.error("handoff:initial_state_failed", { error: stateError.message });
+    }
+    return "saved";
   }
   const { error } = await db.from("leads").insert({
     id: e.leadId,
@@ -278,6 +354,7 @@ async function saveOnce(db: Client, e: HandoffEnquiry): Promise<"saved" | "retry
     enquiry_question: e.question?.slice(0, 2000) ?? null,
     unanswered_reason: e.reason?.slice(0, 200) ?? null,
     ...handoff,
+    transfer_outcome: e.outcome,
   });
   if (!error) return "saved";
   // Another request saved this call's lead first: go round and update it.
