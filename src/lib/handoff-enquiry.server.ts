@@ -174,6 +174,31 @@ export async function saveHandoffEnquiry(db: Client, e: HandoffEnquiry): Promise
   return false;
 }
 
+/**
+ * Marks the call's already-saved lead as having a transfer started, right before ClickAI tells the
+ * agent to transfer. Only a lead still waiting (not_attempted / attempted) changes: a known result
+ * stays. Returns false on any error, so the caller does not transfer; the enquiry is untouched.
+ */
+export async function markTransferAttempted(
+  db: Client,
+  leadId: string,
+  organizationId: string,
+): Promise<boolean> {
+  try {
+    const { error } = await db
+      .from("leads")
+      .update({ transfer_outcome: "attempted" })
+      .eq("id", leadId)
+      .eq("organization_id", organizationId)
+      .in("transfer_outcome", ["not_attempted", "attempted"]);
+    if (error) console.error("handoff:mark_attempted_failed", { error: error.message });
+    return !error;
+  } catch (err) {
+    console.error("handoff:mark_attempted_failed", { error: (err as Error).message });
+    return false;
+  }
+}
+
 async function saveOnce(db: Client, e: HandoffEnquiry): Promise<"saved" | "retry" | "failed"> {
   const { data: existing, error: readError } = await db
     .from("leads")

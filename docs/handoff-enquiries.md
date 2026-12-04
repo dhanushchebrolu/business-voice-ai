@@ -23,7 +23,10 @@ caller asks for a person):
    - accepted, no transfer possible: "I'm unable to connect you right now, but I've saved your
      enquiry. My team will get back to you."
    - not saved (database down after 3 attempts): it says so and gives the business phone. It never
-     claims a save.
+     claims a save, and no transfer is started.
+   - The transfer destination is read only after the enquiry is saved. If that read fails (an
+     error, or the database before 20261216090000), the caller hears the saved-enquiry line and
+     is not transferred; the saved enquiry is never failed or discarded.
 
 The lines are fixed in ClickAI's reply template (`SAVE_ENQUIRY_TEMPLATE`). They are English, and the
 platform speaks them in the caller's language, like every other line.

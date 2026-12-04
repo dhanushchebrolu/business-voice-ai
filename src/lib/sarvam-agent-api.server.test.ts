@@ -2171,6 +2171,134 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     assert.ok(row["handoff_at"]);
   });
 
+  /**
+   * Breaks only the transfer destination lookup (the agent_configs select naming the verified
+   * number): "missing_column" is the database before 20261216090000, "throw" a dropped connection.
+   * Records whether the enquiry was already saved when the lookup ran.
+   */
+  const breakDestinationRead = (mode: "missing_column" | "throw") => {
+    const seen = { reads: 0, leadsAtRead: [] as number[] };
+    const orig = db.from;
+    db.from = ((t: string) => {
+      const b = orig(t) as unknown as Record<string, unknown>;
+      if (t !== "agent_configs") return b;
+      const select = b["select"] as (c?: string) => unknown;
+      b["select"] = (c?: string) => {
+        if (!String(c ?? "").includes("transfer_verified_number")) return select(c);
+        seen.reads++;
+        seen.leadsAtRead.push(leads().length);
+        const fail = async () => {
+          if (mode === "throw") throw new Error("connection terminated unexpectedly");
+          return {
+            data: null,
+            error: {
+              code: "42703",
+              message: "column agent_configs.transfer_verified_number does not exist",
+            },
+          };
+        };
+        return { eq: () => ({ maybeSingle: fail }) };
+      };
+      return b;
+    }) as typeof db.from;
+    return { seen, restore: () => (db.from = orig) };
+  };
+  const handoffEvents = () =>
+    (db.tables["sarvam_agent_events"] ?? []).filter((e) => e["kind"] === "handoff");
+
+  for (const mode of ["missing_column", "throw"] as const)
+    test(`accepted, destination lookup fails (${mode === "missing_column" ? "before the migration" : "database error"}): enquiry saved, no transfer`, async () => {
+      transferOn(ORG_SMILE, SMILE_TEAM);
+      const broken = breakDestinationRead(mode);
+      const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+      broken.restore();
+      assert.deepEqual(r.body, {
+        ok: true,
+        saved: true,
+        consent: "accepted",
+        transfer: "none",
+        transfer_outcome: "not_attempted",
+      });
+      assert.equal(broken.seen.reads, 1);
+      assert.deepEqual(broken.seen.leadsAtRead, [1], "the enquiry was saved before the lookup");
+      const row = leads()[0]!;
+      assert.equal(row["enquiry_question"], "Do you deliver at home?");
+      assert.equal(row["handoff_consent"], "accepted");
+      assert.equal(row["transfer_outcome"], "not_attempted");
+      assert.equal(row["phone"], "+917900690030");
+      const ev = handoffEvents().at(-1)!;
+      assert.equal(ev["status"], "ok");
+      assert.equal((ev["detail"] as Row)["destination_unavailable"], true);
+      assert.equal((ev["detail"] as Row)["transfer"], undefined, "no transfer evidence");
+      assert.ok(!JSON.stringify(ev).includes("9811111111"), "the team number is never logged");
+    });
+
+  test("declined: saved, and the transfer destination is never read", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const broken = breakDestinationRead("throw");
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry({ consent: "no" }));
+    broken.restore();
+    assert.equal(r.body["saved"], true);
+    assert.equal(r.body["transfer"], "none");
+    assert.equal(broken.seen.reads, 0);
+    assert.equal(leads()[0]!["handoff_consent"], "declined");
+    assert.equal(leads()[0]!["transfer_outcome"], "not_attempted");
+  });
+
+  test("transfer unavailable (off, or the lead cannot be marked): the enquiry is still saved", async () => {
+    // Off: nothing to transfer to.
+    const off = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(off.body["saved"], true);
+    assert.equal(off.body["transfer"], "none");
+    assert.equal(off.body["transfer_number"], undefined);
+    // On and verified, but marking the saved lead as attempted fails: no transfer is started.
+    transferOn(ORG_ABC, ABC_TEAM);
+    const orig = db.from;
+    db.from = ((t: string) => {
+      const b = orig(t) as unknown as Record<string, unknown>;
+      if (t === "leads")
+        b["in"] = () => ({
+          then: (ok: (v: unknown) => void) =>
+            ok({ data: null, error: { code: "57014", message: "statement timeout" } }),
+        });
+      return b;
+    }) as typeof db.from;
+    const abc = await call("tools/save_enquiry", tokens[ORG_ABC]!, enquiry());
+    db.from = orig;
+    assert.equal(abc.body["saved"], true);
+    assert.equal(abc.body["transfer"], "none");
+    assert.equal(abc.body["transfer_number"], undefined);
+    const row = leads().find((l) => l["organization_id"] === ORG_ABC)!;
+    assert.equal(row["enquiry_question"], "Do you deliver at home?");
+    assert.equal(row["transfer_outcome"], "not_attempted");
+  });
+
+  test("the enquiry is saved before the destination is read on a working database", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const leadsAtRead: number[] = [];
+    const orig = db.from;
+    db.from = ((t: string) => {
+      const b = orig(t) as unknown as Record<string, unknown>;
+      if (t !== "agent_configs") return b;
+      const select = b["select"] as (c?: string) => unknown;
+      b["select"] = (c?: string) => {
+        if (String(c ?? "").includes("transfer_verified_number")) leadsAtRead.push(leads().length);
+        return select(c);
+      };
+      return b;
+    }) as typeof db.from;
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    db.from = orig;
+    assert.equal(r.body["transfer"], "start");
+    assert.equal(r.body["transfer_number"], SMILE_TEAM);
+    assert.equal(leads()[0]!["transfer_outcome"], "attempted");
+    assert.deepEqual(
+      leadsAtRead,
+      [1],
+      "the destination was read once, after the enquiry was saved",
+    );
+  });
+
   test("accepted, transfer then fails: the same lead becomes failed and stays failed", async () => {
     transferOn(ORG_SMILE, SMILE_TEAM);
     await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());

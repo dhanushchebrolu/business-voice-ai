@@ -15,9 +15,11 @@ import { normalizeCustomerPhone } from "./phone-number.ts";
 import {
   destinationSha,
   handoffDecision,
+  markTransferAttempted,
   parseConsent,
   saveHandoffEnquiry,
   transferDestinationFor,
+  type TransferDestination,
 } from "./handoff-enquiry.server.ts";
 import { UNRESOLVED_SARVAM_STATUSES } from "./sarvam-call-review.ts";
 import {
@@ -1484,28 +1486,41 @@ export async function handleSarvamAgentRequest(
       const raw = str(body, "caller_number", 200) ?? "";
       const phone = sarvamCallerPhone(raw);
       const testCall = isTestCaller(raw, phone, auth.testCallerNumbers);
-      const destination =
-        consent === "accepted" && !transferFailed
-          ? await transferDestinationFor(deps.supabaseAdmin, auth)
-          : { number: null, verified: false };
-      const decision = handoffDecision({
-        consent,
-        transferFailed,
-        transferReady: str(body, "transfer_ready", 10) === "true",
-        destination,
-        testCall,
-      });
-      const transferNumber = decision.transfer === "start" ? destination.number : null;
+      const transferReady = str(body, "transfer_ready", 10) === "true";
+      const wantsTransfer = consent === "accepted" && !transferFailed;
+      // The destination is read only after the enquiry is saved, and a failed read only means no
+      // transfer: a transfer configuration lookup never fails or discards a saved enquiry.
+      let destinationUnavailable = false;
+      const readDestination = async (): Promise<TransferDestination> => {
+        if (!wantsTransfer) return { number: null, verified: false };
+        try {
+          return await transferDestinationFor(deps.supabaseAdmin, auth);
+        } catch (err) {
+          destinationUnavailable = true;
+          console.error("handoff:destination_unavailable", { error: (err as Error).message });
+          return { number: null, verified: false };
+        }
+      };
+      const decide = (destination: TransferDestination) =>
+        handoffDecision({ consent, transferFailed, transferReady, destination, testCall });
       // Which destination a transfer went to, without the number: a test transfer to an
       // unverified number is what verifies it (handoff-settings.functions.ts).
-      const transferEvidence = transferNumber
-        ? {
-            transfer: "start",
-            destination_sha: await destinationSha(transferNumber),
-            destination_verified: destination.verified,
-          }
-        : {};
-      const reply = (saved: boolean, extra: Record<string, unknown> = {}) =>
+      const evidenceOf = async (transferNumber: string | null, verified: boolean) => ({
+        ...(transferNumber
+          ? {
+              transfer: "start",
+              destination_sha: await destinationSha(transferNumber),
+              destination_verified: verified,
+            }
+          : {}),
+        ...(destinationUnavailable ? { destination_unavailable: true } : {}),
+      });
+      const reply = (
+        saved: boolean,
+        decision: ReturnType<typeof handoffDecision>,
+        transferNumber: string | null,
+        extra: Record<string, unknown> = {},
+      ) =>
         json({
           ok: true,
           saved,
@@ -1516,14 +1531,20 @@ export async function handleSarvamAgentRequest(
           ...extra,
         });
       if (testCall) {
+        // Test calls save nothing; they still never fail on the destination lookup.
+        const destination = await readDestination();
+        const decision = decide(destination);
+        const transferNumber = decision.transfer === "start" ? destination.number : null;
         await audit(deps, auth, "handoff", "ok", interactionId, {
           test_call: true,
           consent,
           transfer_outcome: decision.outcome,
-          ...transferEvidence,
+          ...(await evidenceOf(transferNumber, destination.verified)),
         });
-        return reply(true, { test_call: true });
+        return reply(true, decision, transferNumber, { test_call: true });
       }
+      // 1. Save the enquiry, with the outcome known before any transfer configuration is read.
+      const pending = decide({ number: null, verified: false });
       const leadId = await callLeadId(auth.integrationId, interactionId);
       const saved = await saveHandoffEnquiry(deps.supabaseAdmin, {
         leadId,
@@ -1536,17 +1557,36 @@ export async function handleSarvamAgentRequest(
         question,
         reason: str(body, "reason", 200) ?? null,
         consent,
-        outcome: decision.outcome,
+        outcome: pending.outcome,
         at: now,
       });
-      await audit(deps, auth, "handoff", saved ? "ok" : "error", interactionId, {
-        lead_id: saved ? leadId : null,
+      if (!saved) {
+        await audit(deps, auth, "handoff", "error", interactionId, {
+          lead_id: null,
+          consent,
+          transfer_outcome: pending.outcome,
+          error_code: "ENQUIRY_NOT_SAVED",
+        });
+        return reply(false, pending, null, { error: { code: "ENQUIRY_NOT_SAVED" } });
+      }
+      // 2. Only now the transfer destination; any failure on the way leaves the saved enquiry as is.
+      const destination = await readDestination();
+      let decision = decide(destination);
+      if (
+        decision.transfer === "start" &&
+        !(await markTransferAttempted(deps.supabaseAdmin, leadId, auth.organizationId))
+      ) {
+        destinationUnavailable = true;
+        decision = pending;
+      }
+      const transferNumber = decision.transfer === "start" ? destination.number : null;
+      await audit(deps, auth, "handoff", "ok", interactionId, {
+        lead_id: leadId,
         consent,
         transfer_outcome: decision.outcome,
-        ...transferEvidence,
-        ...(saved ? {} : { error_code: "ENQUIRY_NOT_SAVED" }),
+        ...(await evidenceOf(transferNumber, destination.verified)),
       });
-      return reply(saved, saved ? {} : { error: { code: "ENQUIRY_NOT_SAVED" } });
+      return reply(true, decision, transferNumber);
     }
 
     if (tool === "request_callback") {
