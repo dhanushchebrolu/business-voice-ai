@@ -171,7 +171,11 @@ describe("dangerous SQL tampering", () => {
     ["a DELETE", M.store, append("DELETE FROM public.operator_bridge_tokens;")],
     ["a DROP", M.store, append("DROP TABLE public.businesses CASCADE;")],
     ["a privilege granted", M.store, append("GRANT ALL ON public.sarvam_agent_events TO anon;")],
-    ["the reviewed grant removed", M.store, swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", "")],
+    [
+      "the reviewed grant removed",
+      M.store,
+      swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", ""),
+    ],
     ["the grant widened to every column", M.store, swap("GRANT UPDATE (detail)", "GRANT UPDATE")],
     [
       "a disabled trigger",
@@ -181,9 +185,16 @@ describe("dangerous SQL tampering", () => {
     [
       "a statement commented out",
       M.store,
-      swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", "/* GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role; */"),
+      swap(
+        "GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;",
+        "/* GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role; */",
+      ),
     ],
-    ["the grant given to another role", M.store, swap("TO service_role;", "TO service_role, anon;")],
+    [
+      "the grant given to another role",
+      M.store,
+      swap("TO service_role;", "TO service_role, anon;"),
+    ],
     [
       "an extra statement hidden after a comment mark in a string",
       M.store,
@@ -198,7 +209,10 @@ describe("dangerous SQL tampering", () => {
     for (const edit of [
       swap("\nDO $check$", "\nDELETE FROM public.organizations;\nDO $check$"),
       swap("\nDO $check$", "\nALTER TABLE public.phone_numbers DISABLE TRIGGER ALL;\nDO $check$"),
-      swap("GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;", "GRANT ALL ON public.sarvam_agent_events TO anon;"),
+      swap(
+        "GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role;",
+        "GRANT ALL ON public.sarvam_agent_events TO anon;",
+      ),
       swap("RAISE EXCEPTION 'GATE_20261215090000_CHECK: existing", "RAISE NOTICE 'x: existing"),
     ])
       refused({ [EXEC]: edit }, sqlProblems, GONE);

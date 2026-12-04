@@ -177,7 +177,8 @@ test("a rollback is allowed only to a commit with the release and unchanged safe
 test("what runs: the generator, both fallbacks and every safety test", () => {
   const stale = release(
     {
-      "supabase/migrations/20261215090000_sarvam_agent_events_detail_update.sql": (t) => `${t}\n-- x`,
+      "supabase/migrations/20261215090000_sarvam_agent_events_detail_update.sql": (t) =>
+        `${t}\n-- x`,
     },
     { repin: true },
   );

@@ -66,9 +66,7 @@ const EVENT = randomUUID();
 const LEAD = randomUUID();
 
 const run = (sql: string, role = "service_role") =>
-  execSql!(
-    `\\pset format unaligned\n\\pset tuples_only on\nSET ROLE ${role};\n${sql}`,
-  );
+  execSql!(`\\pset format unaligned\n\\pset tuples_only on\nSET ROLE ${role};\n${sql}`);
 const lines = (r: RunResult) =>
   r.stdout
     .split("\n")
@@ -153,7 +151,11 @@ describe("sarvam_agent_events_detail_update", () => {
       const r = execSql!(`BEGIN;\n${sql}\nCOMMIT;`);
       assert.equal(r.status, 0, r.stderr);
     }
-    ok(markDone(`{"outcome":"callback_requested","lead":{"phone":"+917900690030"},"lead_id":"${LEAD}"}`));
+    ok(
+      markDone(
+        `{"outcome":"callback_requested","lead":{"phone":"+917900690030"},"lead_id":"${LEAD}"}`,
+      ),
+    );
     assert.deepEqual(
       ok(`SELECT detail->>'lead_id' FROM public.sarvam_agent_events WHERE id = '${EVENT}';`),
       [LEAD],
@@ -168,7 +170,12 @@ describe("sarvam_agent_events_detail_update", () => {
 
   test("no other column, and no other role, may be updated", (t) => {
     if (!ready(t)) return;
-    for (const set of ["kind = 'context'", "status = 'error'", `organization_id = '${ORG}'`, "interaction_id = 'y'"])
+    for (const set of [
+      "kind = 'context'",
+      "status = 'error'",
+      `organization_id = '${ORG}'`,
+      "interaction_id = 'y'",
+    ])
       denied(`UPDATE public.sarvam_agent_events SET ${set} WHERE id = '${EVENT}';`);
     denied(markDone("{}"), "authenticated");
     denied(markDone("{}"), "anon");
