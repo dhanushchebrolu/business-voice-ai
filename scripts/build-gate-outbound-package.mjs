@@ -547,6 +547,48 @@ GATES[20261216090000] = {
      AND to_regclass('public.idx_leads_transfer_pending') IS NOT NULL
      AND NOT has_table_privilege('authenticated', 'public.agent_configs', 'UPDATE')`,
   newColumns: { agent_configs: TRANSFER_AGENT_COLS, leads: TRANSFER_LEAD_COLS },
+  // The rollback maps the two outcomes the old list lacks back to 'attempted' (by design, see the
+  // rollback file), and trg_leads_updated sets those rows' updated_at to now(), the transaction's
+  // start time. Its data check compares every row with exactly that applied, so the mapping passes
+  // and any other change to leads or agent_configs is still refused.
+  rollbackRemap: {
+    leads: {
+      transfer_outcome: `CASE WHEN x.transfer_outcome IN ('initiated', 'not_transferred') THEN 'attempted' ELSE x.transfer_outcome END`,
+      updated_at: `CASE WHEN x.transfer_outcome IN ('initiated', 'not_transferred') THEN now() ELSE x.updated_at END`,
+    },
+  },
+  strictRollback: {
+    // Columns, constraints, indexes, policies, triggers and grants of the two tables, except the
+    // migration's own objects and the outcome check it widens: equal before and after rollback.
+    schema: `(SELECT 'schema:' || md5(concat_ws('#',
+      (SELECT string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, ''), ',' ORDER BY table_name, column_name)
+         FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('leads', 'agent_configs')
+          AND column_name NOT IN (${[...TRANSFER_AGENT_COLS, ...TRANSFER_LEAD_COLS].map((c) => `'${c}'`).join(", ")})),
+      (SELECT string_agg(conrelid::regclass::text || '.' || conname || ':' || pg_get_constraintdef(oid), ',' ORDER BY conrelid::regclass::text, conname)
+         FROM pg_constraint WHERE conrelid IN ('public.leads'::regclass, 'public.agent_configs'::regclass)
+          AND conname NOT IN ('leads_transfer_outcome_check', 'leads_transfer_evidence_check', 'agent_configs_transfer_verified_check')
+          AND contype <> 'n'),  -- PostgreSQL 18 NOT NULL entries; nullability is in the column list above
+      (SELECT string_agg(pg_get_indexdef(indexrelid), ',' ORDER BY pg_get_indexdef(indexrelid))
+         FROM pg_index WHERE indrelid IN ('public.leads'::regclass, 'public.agent_configs'::regclass)
+          AND indexrelid::regclass::text <> 'idx_leads_transfer_pending'),
+      (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || coalesce(qual, '') || ':' || coalesce(with_check, ''), ',' ORDER BY tablename, policyname)
+         FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('leads', 'agent_configs')),
+      (SELECT string_agg(tgrelid::regclass::text || ':' || tgname || ':' || pg_get_triggerdef(oid), ',' ORDER BY tgrelid::regclass::text, tgname)
+         FROM pg_trigger WHERE tgrelid IN ('public.leads'::regclass, 'public.agent_configs'::regclass) AND NOT tgisinternal),
+      (SELECT string_agg(oid::regclass::text || ':' || coalesce(relacl::text, '') || ':' || relrowsecurity, ',' ORDER BY oid::regclass::text)
+         FROM pg_class WHERE oid IN ('public.leads'::regclass, 'public.agent_configs'::regclass)))))`,
+    // What the rollback drops or maps, reported before it runs (the export must hold all of it).
+    drops: `json_build_object(
+      'leads_remapped', (SELECT count(*) FROM public.leads WHERE transfer_outcome IN ('initiated', 'not_transferred')),
+      'leads_with_transfer_results', (SELECT count(*) FROM public.leads WHERE transfer_checked_at IS NOT NULL OR transfer_attempts > 0),
+      'verified_numbers', (SELECT count(*) FROM public.agent_configs
+        WHERE transfer_verified_number IS NOT NULL OR transfer_verified_at IS NOT NULL OR transfer_verification_interaction_id IS NOT NULL))::text`,
+    // The old outcome check is back, and no lead holds an outcome it lacks.
+    restored: `EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'leads_transfer_outcome_check' AND conrelid = 'public.leads'::regclass
+         AND pg_get_constraintdef(oid) LIKE '%''attempted''%'
+         AND pg_get_constraintdef(oid) NOT LIKE '%initiated%' AND pg_get_constraintdef(oid) NOT LIKE '%not_transferred%')
+     AND NOT EXISTS (SELECT 1 FROM public.leads WHERE transfer_outcome IN ('initiated', 'not_transferred'))`,
+  },
 };
 
 const VERSION = process.argv[2];
@@ -588,6 +630,23 @@ const fp = (t) => {
   return `(SELECT '${t}:' || count(*) || ':' || coalesce(md5(string_agg((to_jsonb(x)${drop})::text, '|' ORDER BY (to_jsonb(x)${drop})::text)), '-') FROM public.${t} x)`;
 };
 const FINGERPRINT = ALL_TABLES.map(fp).join(" || ';' || ");
+// The rollback's fingerprint: the rows with the rollback's one intended mapping applied (so before
+// and after are equal only when nothing else changed), plus the schema around the migration.
+// Without rollbackRemap/strictRollback it is FINGERPRINT exactly.
+const rfp = (t) => {
+  const remap = gate.rollbackRemap?.[t];
+  if (!remap) return fp(t);
+  const drop = (gate.newColumns[t] ?? []).map((c) => ` - '${c}'`).join("");
+  const pairs = Object.entries(remap)
+    .map(([c, e]) => `'${c}', ${e}`)
+    .join(", ");
+  const row = `((to_jsonb(x)${drop}) || jsonb_build_object(${pairs}))`;
+  return `(SELECT '${t}:' || count(*) || ':' || coalesce(md5(string_agg(${row}::text, '|' ORDER BY ${row}::text)), '-') FROM public.${t} x)`;
+};
+const STRICT = gate.strictRollback;
+const ROLLBACK_FINGERPRINT = [...ALL_TABLES.map(rfp), ...(STRICT ? [STRICT.schema] : [])].join(
+  " || ';' || ",
+);
 
 const header = (title) => `-- ${title}
 -- Target: Supabase project eorazvlmqwunmhwviocn, database "${DATABASE}",
@@ -712,7 +771,18 @@ ${identityGuard}
 ${approvalGuard(UNDO_PHRASE)}  IF (SELECT max(version) FROM supabase_migrations.schema_migrations) IS DISTINCT FROM '${VERSION}' THEN
     RAISE EXCEPTION '${P}_ROLLBACK_UNEXPECTED_HISTORY: latest is %', (SELECT max(version) FROM supabase_migrations.schema_migrations);
   END IF;
-  PERFORM set_config('gate_outbound.data_before', md5(${FINGERPRINT}), true);
+${
+  STRICT
+    ? `  IF (SELECT md5(statements[1]) FROM supabase_migrations.schema_migrations WHERE version = '${VERSION}') IS DISTINCT FROM '${md5(migration)}' THEN
+    RAISE EXCEPTION '${P}_ROLLBACK_UNEXPECTED_HISTORY: recorded migration text differs';
+  END IF;
+  IF NOT (${gate.present}) THEN
+    RAISE EXCEPTION '${P}_ROLLBACK_UNEXPECTED_SCHEMA: the migration objects are not as the migration left them';
+  END IF;
+  RAISE NOTICE '${P}_ROLLBACK_DROPS: %', ${STRICT.drops};
+`
+    : ""
+}  PERFORM set_config('gate_outbound.data_before', md5(${ROLLBACK_FINGERPRINT}), true);
 END
 $guard$;
 
@@ -728,7 +798,14 @@ BEGIN
   IF (SELECT max(version) FROM supabase_migrations.schema_migrations) IS DISTINCT FROM '${gate.previous}' THEN
     RAISE EXCEPTION '${P}_ROLLBACK_CHECK: history is not back to ${gate.previous}';
   END IF;
-  IF md5(${FINGERPRINT}) IS DISTINCT FROM current_setting('gate_outbound.data_before', true) THEN
+${
+  STRICT
+    ? `  IF NOT (${STRICT.restored}) THEN
+    RAISE EXCEPTION '${P}_ROLLBACK_CHECK: the previous outcome check is not restored';
+  END IF;
+`
+    : ""
+}  IF md5(${ROLLBACK_FINGERPRINT}) IS DISTINCT FROM current_setting('gate_outbound.data_before', true) THEN
     RAISE EXCEPTION '${P}_ROLLBACK_CHECK: existing data changed';
   END IF;
 END
@@ -737,8 +814,13 @@ $check$;
 SELECT json_build_object(
   'rolled_back', '${VERSION}',
   'latest_migration', (SELECT max(version) FROM supabase_migrations.schema_migrations),
-  'objects_absent', (${gate.absent}),
-  'existing_data_unchanged', md5(${FINGERPRINT}) = current_setting('gate_outbound.data_before', true)
+  'objects_absent', (${gate.absent}),${
+    STRICT
+      ? `
+  'previous_schema_restored', (${STRICT.restored}),`
+      : ""
+  }
+  'existing_data_unchanged', md5(${ROLLBACK_FINGERPRINT}) = current_setting('gate_outbound.data_before', true)
 ) AS gate_outbound_rollback_result;
 `;
 

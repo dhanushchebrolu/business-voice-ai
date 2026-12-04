@@ -46,14 +46,14 @@
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "704d1655258a32edef9ecb82 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "65cca662e3dba0af93d03957 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
     "912547ca4d62fa16e67b916d DROP INDEX IF EXISTS public.idx_leads_transfer_pending",
     "09f4bc0f9d2c3fc42d6e424a UPDATE public.leads SET transfer_outcome = 'attempted' WHERE transfer_outcome IN ('initiat",
     "44507c5322ecded48c4dc354 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check, DROP CON",
     "89e67a261418b0ac12e2c0e5 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
     "26296ba90dbf642ce65835b3 ALTER TABLE public.agent_configs DROP CONSTRAINT IF EXISTS agent_configs_transfer_verified",
     "1c3c08f89593c8b4a66f49d2 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261216090000'",
-    "504bb58652812bd159dec2ee DO $check$BEGIN IF NOT (NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_s",
-    "b688fff0a5cd1fbe6cf6d0f0 SELECT json_build_object( 'rolled_back', '20261216090000', 'latest_migration', (SELECT max"
+    "da30ca8eb8591233926e993d DO $check$BEGIN IF NOT (NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_s",
+    "cbb3ee17ebbffac76fd7a1c9 SELECT json_build_object( 'rolled_back', '20261216090000', 'latest_migration', (SELECT max"
   ]
 }
