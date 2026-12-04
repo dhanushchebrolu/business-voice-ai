@@ -6,6 +6,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { workspaceQuery, leadsQuery } from "@/lib/workspace";
 import { supabase } from "@/integrations/supabase/client";
 import { getBusinessType } from "@/lib/business-types";
+import { handoffSummary } from "@/lib/handoff-summary";
 import {
   PageHeader,
   EmptyState,
@@ -113,8 +114,18 @@ function LeadsPage() {
                     <td className="px-3 py-2.5 text-muted-foreground">
                       {lead.phone ?? lead.email ?? "—"}
                     </td>
-                    <td className="max-w-[240px] truncate px-3 py-2.5 text-muted-foreground">
-                      {lead.asked_about ?? "—"}
+                    <td className="max-w-[280px] px-3 py-2.5 text-muted-foreground">
+                      <div
+                        className="line-clamp-2"
+                        title={lead.enquiry_question ?? lead.asked_about ?? undefined}
+                      >
+                        {lead.enquiry_question ?? lead.asked_about ?? "—"}
+                      </div>
+                      {handoffSummary(lead) ? (
+                        <div className="mt-1 text-[11px] font-medium text-foreground">
+                          {handoffSummary(lead)}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="px-3 py-2.5">
                       <StatusPill

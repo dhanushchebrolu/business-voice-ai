@@ -210,6 +210,7 @@ export function confirmToolAuth(
         "check_availability",
         "book_appointment",
         "request_callback",
+        "save_enquiry",
         "record_call_outcome",
       ].map((name) => ({ name, authType: "bearer" })),
     },
@@ -298,6 +299,7 @@ export const toolEvidence = (authType = "bearer", ref: string = AGENT_REF) =>
     "check_availability",
     "book_appointment",
     "request_callback",
+    "save_enquiry",
     "record_call_outcome",
   ].map((name) => ({ name, authType, agentRef: ref }));
 

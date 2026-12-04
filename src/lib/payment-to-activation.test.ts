@@ -336,7 +336,7 @@ describe("payment to activation (simulated Sarvam)", () => {
     assert.equal(w.sarvam.agents.length, 1);
     assert.equal(
       w.sarvam.agents[0]!.tools.length,
-      6,
+      7,
       "the two tools made before the failure were reused",
     );
   });

@@ -1420,6 +1420,13 @@ export type Database = {
       };
       leads: {
         Row: {
+          agent_config_id: string | null;
+          enquiry_question: string | null;
+          handoff_at: string | null;
+          handoff_consent: string | null;
+          interaction_id: string | null;
+          transfer_outcome: string | null;
+          unanswered_reason: string | null;
           asked_about: string | null;
           business_id: string | null;
           call_id: string | null;
@@ -1438,6 +1445,13 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          agent_config_id?: string | null;
+          enquiry_question?: string | null;
+          handoff_at?: string | null;
+          handoff_consent?: string | null;
+          interaction_id?: string | null;
+          transfer_outcome?: string | null;
+          unanswered_reason?: string | null;
           asked_about?: string | null;
           business_id?: string | null;
           call_id?: string | null;
@@ -1456,6 +1470,13 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          agent_config_id?: string | null;
+          enquiry_question?: string | null;
+          handoff_at?: string | null;
+          handoff_consent?: string | null;
+          interaction_id?: string | null;
+          transfer_outcome?: string | null;
+          unanswered_reason?: string | null;
           asked_about?: string | null;
           business_id?: string | null;
           call_id?: string | null;

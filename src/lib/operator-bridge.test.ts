@@ -235,7 +235,7 @@ describe("work orders", () => {
     assert.equal(order.templateAgentAppId, "Master-agent");
     assert.ok(order.fingerprint);
     assert.equal(order.credentialIssued, true);
-    assert.equal(order.tools.length, 6);
+    assert.equal(order.tools.length, 7);
     assert.equal(
       order.clone.prompt.action,
       "replace_prompt",

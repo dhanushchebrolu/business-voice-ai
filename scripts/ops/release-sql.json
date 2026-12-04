@@ -80,5 +80,54 @@
     "4183405077c0d298213fbffd DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261212090000'",
     "1675a4fb5cc66e0e71dff73c DO $check$BEGIN IF NOT ((SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conreli",
     "68c8553d219c0ad054d5208b SELECT json_build_object( 'rolled_back', '20261212090000', 'latest_migration', (SELECT max"
+  ],
+  "supabase/migrations/20261214090000_call_handoff_enquiries.sql": [
+    "690447dcae7ac858fed5d116 ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS interaction_id text, ADD COLUMN IF NOT E",
+    "042bbd5cb39f609c4d0c3010 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_handoff_consent_check",
+    "2780865bb22b62de70d69cc4 ALTER TABLE public.leads ADD CONSTRAINT leads_handoff_consent_check CHECK (handoff_consent",
+    "79661735ceb3a7819b532f14 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_outcome_check",
+    "89e67a261418b0ac12e2c0e5 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
+    "9b696e4a2141077185dd2c78 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_enquiry_lengths_check",
+    "40bf683b374bb0b4fdb00e69 ALTER TABLE public.leads ADD CONSTRAINT leads_enquiry_lengths_check CHECK (char_length(enq",
+    "477f121ec99f9e6813631bac CREATE INDEX IF NOT EXISTS idx_leads_handoff ON public.leads (organization_id, handoff_at "
+  ],
+  "docs/production-rollback-20261214090000-call-handoff-enquiries.sql": [
+    "a8402858d4f1e1d27afee976 BEGIN",
+    "631b3ce2f621b9392d4fcce0 DROP INDEX IF EXISTS public.idx_leads_handoff",
+    "09dc71718056d58af879dcb5 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_enquiry_lengths_check, DROP CONST",
+    "79663c1d3b43ceaf9ee728e5 COMMIT"
+  ],
+  "docs/gate-outbound-execute-20261214090000.sql": [
+    "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
+    "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
+    "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
+    "a88b52791c5cd0a710360a28 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "690447dcae7ac858fed5d116 ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS interaction_id text, ADD COLUMN IF NOT E",
+    "042bbd5cb39f609c4d0c3010 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_handoff_consent_check",
+    "2780865bb22b62de70d69cc4 ALTER TABLE public.leads ADD CONSTRAINT leads_handoff_consent_check CHECK (handoff_consent",
+    "79661735ceb3a7819b532f14 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_outcome_check",
+    "89e67a261418b0ac12e2c0e5 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
+    "9b696e4a2141077185dd2c78 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_enquiry_lengths_check",
+    "40bf683b374bb0b4fdb00e69 ALTER TABLE public.leads ADD CONSTRAINT leads_enquiry_lengths_check CHECK (char_length(enq",
+    "477f121ec99f9e6813631bac CREATE INDEX IF NOT EXISTS idx_leads_handoff ON public.leads (organization_id, handoff_at ",
+    "106af6eceee84f54d3a39d82 INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "fc5ac7983ae11aba7b92d0b3 DO $check$BEGIN IF NOT (EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schem",
+    "a8909590971a17162da6555e SELECT json_build_object( 'applied', '20261214090000', 'system_identifier', (SELECT system"
+  ],
+  "docs/gate-outbound-verify-20261214090000.sql": [
+    "4446d71319685acdbe42439f begin transaction read only",
+    "06f357a0ec953d5a34336e8c SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "da25480fb483e6ce3d30f1a1 rollback"
+  ],
+  "docs/gate-outbound-rollback-20261214090000.sql": [
+    "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
+    "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
+    "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
+    "6c0dae54654e5c715a5f10d0 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "631b3ce2f621b9392d4fcce0 DROP INDEX IF EXISTS public.idx_leads_handoff",
+    "09dc71718056d58af879dcb5 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_enquiry_lengths_check, DROP CONST",
+    "add5835027b3899078d11079 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261214090000'",
+    "ba2168d50b115e1081c5fecf DO $check$BEGIN IF NOT (NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_s",
+    "ef2b0c8c92facbcee3d6d307 SELECT json_build_object( 'rolled_back', '20261214090000', 'latest_migration', (SELECT max"
   ]
 }

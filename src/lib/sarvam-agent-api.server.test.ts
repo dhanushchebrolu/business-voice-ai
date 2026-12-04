@@ -753,7 +753,7 @@ describe("Sarvam configuration brief", () => {
     const cfg = sarvamToolConfiguration("https://clickai.in/");
     assert.deepEqual(
       cfg.tools.map((t) => t.lifecycle),
-      ["on_start", "run", "run", "run", "run", "on_end"],
+      ["on_start", "run", "run", "run", "run", "run", "on_end"],
     );
     for (const t of cfg.tools) {
       assert.match(
@@ -772,7 +772,7 @@ describe("Sarvam configuration brief", () => {
       assert.ok(!saved.includes(reserved), reserved);
     assert.deepEqual(
       saved,
-      cfg.inputVariables.map((v) => v.name),
+      cfg.inputVariables.map((v) => v.name).filter((n) => n !== "handoff_transfer_number"),
     );
     const onEnd = cfg.tools.find((t) => t.lifecycle === "on_end")!;
     const outputs = new Set(cfg.outputVariables.map((v) => `@${v.name}`));
@@ -2107,5 +2107,223 @@ describe("a wrongly selected credential is refused (fixed agent_ref on every too
       assert.equal(r.status, 200);
       assert.equal(r.body["business_name"], "Smile Dental");
     }
+  });
+});
+
+describe("universal human handoff and unanswered enquiries (save_enquiry)", () => {
+  const SMILE_TEAM = "+919811111111";
+  const ABC_TEAM = "+919822222222";
+  const enquiry = (over: Record<string, unknown> = {}) => ({
+    interaction_id: "20261204/h-1",
+    caller_number: "07900690030", // Sarvam's user_identifier, as seen live 2026-12-04
+    question: "Do you deliver at home?",
+    reason: "not in the business information",
+    consent: "accepted",
+    customer_name: "Dhanush",
+    transfer_ready: "true",
+    ...over,
+  });
+  const leads = () => db.tables["leads"] ?? [];
+  const transferOn = (org: string, team: string | null) => {
+    const a = db.tables["agent_configs"]!.find((x) => x["organization_id"] === org)!;
+    a["capabilities"] = { ...(a["capabilities"] as object), transfer_to_human: true };
+    a["transfer_number"] = team;
+  };
+
+  test("the live failure: Sarvam's national-format caller id now saves the callback", async () => {
+    const r = await call("tools/request_callback", tokens[ORG_SMILE]!, {
+      interaction_id: "20261204/fc07",
+      caller_number: "07900690030",
+      customer_name: "Dhanush",
+      reason: "Home delivery inquiry",
+    });
+    assert.deepEqual(r.body, { ok: true, recorded: true });
+    assert.equal(leads()[0]!["phone"], "+917900690030");
+  });
+
+  test("accepted, transfer on: saved first, then the tenant's own team number is handed over", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    transferOn(ORG_ABC, "098222 22222");
+    const smile = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    const abc = await call("tools/save_enquiry", tokens[ORG_ABC]!, enquiry());
+    assert.equal(smile.body["saved"], true);
+    assert.equal(smile.body["transfer"], "start");
+    assert.equal(smile.body["transfer_number"], SMILE_TEAM);
+    assert.equal(abc.body["transfer_number"], ABC_TEAM, "national format normalized per tenant");
+    assert.equal(leads().length, 2, "one lead per tenant for the same Sarvam interaction id");
+    const row = leads().find((l) => l["organization_id"] === ORG_SMILE)!;
+    assert.equal(row["phone"], "+917900690030");
+    assert.equal(row["enquiry_question"], "Do you deliver at home?");
+    assert.equal(row["unanswered_reason"], "not in the business information");
+    assert.equal(row["handoff_consent"], "accepted");
+    assert.equal(row["transfer_outcome"], "attempted", "never 'connected' from a request");
+    assert.equal(row["agent_config_id"], `agent-${ORG_SMILE}`);
+    assert.equal(row["interaction_id"], "20261204/h-1");
+    assert.ok(row["handoff_at"]);
+  });
+
+  test("accepted, transfer then fails: the same lead becomes failed and stays failed", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    const failed = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ question: "", transfer_status: "failed" }),
+    );
+    assert.equal(failed.body["transfer"], "none");
+    assert.equal(failed.body["transfer_outcome"], "failed");
+    assert.equal(failed.body["saved"], true);
+    // A retried first request must not turn it back into "attempted".
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(leads().length, 1);
+    assert.equal(leads()[0]!["transfer_outcome"], "failed");
+    assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?");
+  });
+
+  test("accepted but no transfer possible: saved, not attempted, and the agent says so", async () => {
+    // Transfer off for the tenant, transfer on without a number, or an agent built without it.
+    const cases: [() => void, Record<string, unknown>][] = [
+      [() => undefined, {}],
+      [() => transferOn(ORG_SMILE, null), {}],
+      [() => transferOn(ORG_SMILE, SMILE_TEAM), { transfer_ready: "false" }],
+    ];
+    let i = 0;
+    for (const [setup, over] of cases) {
+      setup();
+      const r = await call(
+        "tools/save_enquiry",
+        tokens[ORG_SMILE]!,
+        enquiry({ interaction_id: `20261204/n-${i++}`, ...over }),
+      );
+      assert.equal(r.body["saved"], true);
+      assert.equal(r.body["transfer"], "none");
+      assert.equal(r.body["transfer_outcome"], "not_attempted");
+      assert.equal(r.body["transfer_number"], undefined);
+    }
+    assert.ok(leads().every((l) => l["transfer_outcome"] === "not_attempted"));
+  });
+
+  test("declined: saved, never transferred, even with transfer on", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry({ consent: "no" }));
+    assert.equal(r.body["consent"], "declined");
+    assert.equal(r.body["transfer"], "none");
+    assert.equal(leads()[0]!["handoff_consent"], "declined");
+    assert.equal(leads()[0]!["transfer_outcome"], "not_attempted");
+  });
+
+  test("the model cannot claim an outcome: only 'failed' is read from it", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const r = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ transfer_status: "connected" }),
+    );
+    assert.equal(r.body["transfer_outcome"], "attempted");
+    assert.ok(!leads().some((l) => l["transfer_outcome"] === "connected"));
+  });
+
+  test("a repeated call is one lead; a second question on the call is added to it", async () => {
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ question: "Is parking free?", consent: "declined" }),
+    );
+    assert.equal(leads().length, 1);
+    assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?\nIs parking free?");
+    // The end-of-call record finds the same lead and adds none.
+    await call("tools/record_call_outcome", tokens[ORG_SMILE]!, {
+      interaction_id: "20261204/h-1",
+      caller_number: "07900690030",
+      outcome: "callback_requested",
+      customer_name: "Dhanush",
+    });
+    assert.equal(leads().length, 1);
+  });
+
+  test("a callback saved earlier on the call is enriched, not duplicated", async () => {
+    await call("tools/request_callback", tokens[ORG_SMILE]!, {
+      interaction_id: "20261204/h-1",
+      caller_number: "07900690030",
+      customer_name: "Dhanush",
+      reason: "home delivery",
+    });
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(leads().length, 1);
+    assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?");
+    assert.equal(leads()[0]!["asked_about"], "home delivery", "the callback's own text is kept");
+  });
+
+  test("a database failure is retried within bounds; a lasting one is reported, never claimed", async () => {
+    const from = db.from;
+    let failures = 2;
+    db.from = (t: string) => {
+      if (t === "leads" && failures-- > 0) throw new Error("connection reset");
+      return from(t);
+    };
+    const ok = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(ok.body["saved"], true, "saved on the third attempt");
+    assert.equal(leads().length, 1);
+    failures = 99;
+    const lost = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ interaction_id: "20261204/h-2" }),
+    );
+    assert.equal(lost.body["saved"], false);
+    assert.deepEqual(lost.body["error"], { code: "ENQUIRY_NOT_SAVED" });
+    db.from = from;
+    const audit = (db.tables["sarvam_agent_events"] ?? []).filter((e) => e["kind"] === "handoff");
+    assert.deepEqual(
+      audit.map((e) => e["status"]),
+      ["ok", "error"],
+    );
+  });
+
+  test("tenant isolation: another tenant's credential never reads or changes this lead", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    const abc = await call(
+      "tools/save_enquiry",
+      tokens[ORG_ABC]!,
+      enquiry({ question: "ABC question", transfer_status: "failed" }),
+    );
+    assert.equal(abc.body["transfer_number"], undefined, "never another tenant's team number");
+    const smile = leads().find((l) => l["organization_id"] === ORG_SMILE)!;
+    assert.equal(smile["enquiry_question"], "Do you deliver at home?");
+    assert.equal(smile["transfer_outcome"], "attempted");
+    assert.equal(
+      leads().find((l) => l["organization_id"] === ORG_ABC)!["business_id"],
+      `biz-${ORG_ABC}`,
+    );
+  });
+
+  test("test callers get the real reply but nothing is saved; bad input is refused", async () => {
+    const t = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ caller_number: "evals@sarvam.ai" }),
+    );
+    assert.equal(t.body["saved"], true);
+    assert.equal(t.body["test_call"], true);
+    assert.equal(leads().length, 0);
+    for (const bad of [{ consent: "maybe" }, { question: "" }, { interaction_id: "" }])
+      assert.equal(
+        (await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry(bad))).status,
+        400,
+        JSON.stringify(bad),
+      );
+  });
+
+  test("an outbound agent's credential cannot save enquiries or reach a transfer", async () => {
+    const row = db.tables["sarvam_agent_integrations"]!.find(
+      (r) => r["organization_id"] === ORG_SMILE,
+    )!;
+    row["role"] = "outbound";
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(r.status, 403);
+    assert.equal(leads().length, 0);
   });
 });

@@ -460,6 +460,37 @@ GATES[20261212090000] = {
   newColumns: {},
 };
 
+const HANDOFF_COLS = [
+  "interaction_id",
+  "agent_config_id",
+  "enquiry_question",
+  "unanswered_reason",
+  "handoff_consent",
+  "transfer_outcome",
+  "handoff_at",
+];
+const leadsCol = (c) =>
+  `EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'leads' AND column_name = '${c}')`;
+const leadsCheck = (n) =>
+  `EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '${n}' AND conrelid = 'public.leads'::regclass)`;
+// Additive: the old Worker never reads these columns, so it is applied before the new one serves.
+GATES[20261214090000] = {
+  name: "call_handoff_enquiries",
+  previous: "20261212090000",
+  rollback: "docs/production-rollback-20261214090000-call-handoff-enquiries.sql",
+  extraTables: [...SETUP_TABLES, "leads"],
+  outboundPrecondition: false,
+  approval: true,
+  approvalNote: " BEFORE THE NEW WORKER SERVES TRAFFIC",
+  absent: HANDOFF_COLS.map((c) => `NOT ${leadsCol(c)}`).join("\n     AND "),
+  present: `${HANDOFF_COLS.map(leadsCol).join("\n     AND ")}
+     AND ${leadsCheck("leads_handoff_consent_check")}
+     AND ${leadsCheck("leads_transfer_outcome_check")}
+     AND ${leadsCheck("leads_enquiry_lengths_check")}
+     AND to_regclass('public.idx_leads_handoff') IS NOT NULL`,
+  newColumns: { leads: HANDOFF_COLS },
+};
+
 const VERSION = process.argv[2];
 const gate = GATES[VERSION];
 if (!gate) throw new Error(`no gate described for ${VERSION}`);

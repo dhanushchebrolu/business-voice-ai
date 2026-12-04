@@ -12,6 +12,7 @@ import {
   DEFAULT_MASTER_AGENT_VERSION,
   DEFAULT_MASTER_PROMPT_SHA256,
   agentRef,
+  CALL_TRANSFER_CONFIG,
   clickAiToolDefinitions,
   sarvamSafePrompt,
   templateToolDefinitions,
@@ -502,7 +503,10 @@ export async function getWorkOrder(admin: Admin, runId: string, deps: WorkOrderD
 
   // Fixed on every tool: ClickAI refuses a call whose credential belongs to another agent.
   const ref = agentRef("inbound", agent.id);
-  const toolSpecs = clickAiToolDefinitions(deps.baseUrl, ref).map((d) => ({
+  // Human transfer on with a valid team number: the agent gets the platform call transfer, and its
+  // save_enquiry tells ClickAI it can start one (docs/handoff-enquiries.md).
+  const transfer = Boolean(config.callTransferNumber);
+  const toolSpecs = clickAiToolDefinitions(deps.baseUrl, ref, { transfer }).map((d) => ({
     name: d.name,
     toolType: d.toolType,
     lifecycle: d.lifecycle,
@@ -558,6 +562,8 @@ export async function getWorkOrder(admin: Admin, runId: string, deps: WorkOrderD
         : { action: "replace_prompt" as const, text: customerPrompt },
     },
     tools: toolSpecs,
+    /** interaction_config.call_transfer_config to set on the agent; null switches transfer off. */
+    callTransfer: transfer ? CALL_TRANSFER_CONFIG : null,
     /** Reported once the agent exists with its tools; the credentials are then chosen in the Sarvam console. */
     reportedAgentId: reported?.appId ?? null,
     credentialSecretName,

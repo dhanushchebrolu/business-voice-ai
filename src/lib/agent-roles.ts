@@ -49,6 +49,7 @@ export const OUTBOUND_AGENT_TOOLS = [
 /** Never on an outbound agent: they create callbacks, messages or hand the call over. */
 export const OUTBOUND_FORBIDDEN_TOOLS = [
   "request_callback",
+  "save_enquiry",
   "send_reminder",
   "call_transfer",
 ] as const;

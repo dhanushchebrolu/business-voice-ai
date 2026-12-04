@@ -25,7 +25,8 @@ import { buildSarvamAgentPrompt, HEALTHCARE_BUSINESS_TYPES } from "./sarvam-agen
  */
 
 /** Bump when the master agent's tool set or prompt contract changes. */
-export const UNIVERSAL_AGENT_TEMPLATE_VERSION = 1;
+// 2: the universal human handoff (save_enquiry, and call_transfer when transfer is on).
+export const UNIVERSAL_AGENT_TEMPLATE_VERSION = 2;
 
 export type UniversalCapabilityId =
   | "answer_questions"
@@ -42,15 +43,17 @@ export const MASTER_AGENT_TOOLS = [
   "check_availability",
   "book_appointment",
   "request_callback",
+  "save_enquiry",
   "record_call_outcome",
   "call_transfer",
 ] as const;
 export type MasterAgentTool = (typeof MASTER_AGENT_TOOLS)[number];
 
-/** Always on: the business data hook, the outcome log and plain Q&A reads. */
+/** Always on: the business data hook, the outcome log, plain Q&A reads and the human handoff. */
 const ALWAYS_ON: MasterAgentTool[] = [
   "clickai_business_context",
   "get_business_info",
+  "save_enquiry",
   "record_call_outcome",
 ];
 

@@ -24,7 +24,7 @@ import {
   sarvamConnectionStatus,
   sarvamMcpClient,
 } from "./sarvam-mcp.server.ts";
-import { CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
+import { CALL_TRANSFER_CONFIG, CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
 import { ORG, snapshot, world, deps, operatorAuth } from "./provisioning-test-world.test-helper.ts";
 import { fakeSarvam } from "./sarvam-fake.test-helper.ts";
 import { NO_SWITCH_TOOL_TARGET, SARVAM_LANGUAGE_NAMES } from "./sarvam-voice-catalog.ts";
@@ -310,7 +310,7 @@ describe("buildCustomerAgent: the one-button path", () => {
     assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
     assert.equal(r.steps.find((s) => s.key === "variables")?.status, "done");
     assert.ok("business_name" in sarvam.agents[0]!.variables);
-    assert.equal(sarvam.agents[0]!.tools.length, 6);
+    assert.equal(sarvam.agents[0]!.tools.length, 7);
     const again = await build();
     assert.equal(again.steps.find((s) => s.key === "variables")?.status, "skipped");
   });
@@ -376,7 +376,7 @@ describe("buildCustomerAgent: the one-button path", () => {
     );
     assert.equal(r.steps.find((s) => s.key === "readback")?.status, "done");
     assert.equal(sarvam.agents.length, 1);
-    assert.equal(a.tools.length, 6);
+    assert.equal(a.tools.length, 7);
   });
 
   test("a switch-off Sarvam keeps ignoring fails the build, commits nothing, and a later build finishes the same agent", async () => {
@@ -394,7 +394,7 @@ describe("buildCustomerAgent: the one-button path", () => {
     const again = await build(); // Sarvam applies switch-offs again
     assert.equal(again.outcome, "registered", JSON.stringify(again.steps));
     assert.equal(sarvam.agents.length, 1, "same agent");
-    assert.equal(sarvam.agents[0]!.tools.length, 6, "no tool duplicated");
+    assert.equal(sarvam.agents[0]!.tools.length, 7, "no tool duplicated");
     assert.equal(writes(sarvam, "configure_app_tool").length, tools, "tools not rewritten");
     const frozen = sarvam.agents[0]!.versions[0]!.tools;
     assert.deepEqual(
@@ -676,7 +676,8 @@ describe("multilingual provisioning (2026-12-04): every supported language, no a
     const r = await build();
     assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
     const lang = writes(sarvam, "configure_agent").filter(
-      (c) => c.args["agent_id"] && c.args["config"],
+      (c) =>
+        c.args["agent_id"] && (c.args["config"] as Record<string, unknown>)?.["language_config"],
     );
     assert.equal(lang.length, 3, "two ignored writes, then one that took");
     assert.deepEqual(languagesOf(await readConfig(sarvam)), expected);
@@ -776,5 +777,62 @@ describe("multilingual provisioning (2026-12-04): every supported language, no a
     db.tables["agent_voice_language_settings"] = [];
     await runProvisioningPipeline(db.client, ORG, pipeline(db).d);
     assert.equal(db.tables["agent_voice_language_settings"]!.length, 0);
+  });
+});
+
+describe("universal human handoff on every new agent (docs/handoff-enquiries.md)", () => {
+  const saveEnquiry = (a: {
+    tools: { name: string; connector_config: Record<string, unknown> }[];
+  }) => a.tools.find((t) => t.name === "save_enquiry")!;
+  const ready = (t: { connector_config: Record<string, unknown> }) =>
+    (t.connector_config["body"] as { name: string; value?: unknown }[]).find(
+      (b) => b.name === "transfer_ready",
+    )?.value;
+
+  test("without human transfer: save_enquiry is on, no transfer is configured or named", async () => {
+    const { sarvam, build } = await setup();
+    const r = await build();
+    assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
+    const a = sarvam.agents[0]!;
+    assert.equal(ready(saveEnquiry(a)), "false");
+    assert.ok(saveEnquiry(a).enabled, "the handoff is on whatever the capabilities");
+    assert.ok("handoff_transfer_number" in a.variables);
+    assert.equal(
+      (a.config["interaction_config"] as { call_transfer_config?: unknown } | undefined)
+        ?.call_transfer_config ?? null,
+      null,
+    );
+    assert.match(a.prompt, /## Handoff/);
+    assert.doesNotMatch(a.prompt, /call_transfer/);
+    assert.equal(r.steps.find((s) => s.key === "call_transfer")?.detail, "human transfer off");
+  });
+
+  test("with human transfer: the dynamic transfer is set and read back before the prompt names it", async () => {
+    const { sarvam, build, d } = await setup();
+    d.loadSnapshot = async () => {
+      const s = snapshot({ capture_lead: true, transfer_to_human: true });
+      s.agent.transfer_number = "098111 11111";
+      return s;
+    };
+    const r = await build();
+    assert.equal(r.outcome, "waiting_for_console_credentials", JSON.stringify(r.steps));
+    const a = sarvam.agents[0]!;
+    assert.deepEqual(
+      (a.config["interaction_config"] as { call_transfer_config: unknown }).call_transfer_config,
+      CALL_TRANSFER_CONFIG,
+    );
+    assert.equal(ready(saveEnquiry(a)), "true");
+    assert.match(a.prompt, /call tool:call_transfer/);
+    // No team number is written into the agent: it arrives per call from save_enquiry.
+    assert.doesNotMatch(JSON.stringify(a), /98111|11111/);
+    // A rebuild after transfer is switched off removes it again.
+    d.loadSnapshot = async () => snapshot({ capture_lead: true });
+    const off = await build();
+    assert.equal(off.outcome, "waiting_for_console_credentials", JSON.stringify(off.steps));
+    assert.equal(
+      (a.config["interaction_config"] as { call_transfer_config: unknown }).call_transfer_config,
+      null,
+    );
+    assert.equal(ready(saveEnquiry(a)), "false");
   });
 });

@@ -130,12 +130,13 @@ describe("checkpoint view (pure)", () => {
     );
     assert.deepEqual(
       view.tools.map((t) => t.order),
-      [1, 2, 3, 4, 5, 6],
+      [1, 2, 3, 4, 5, 6, 7],
     );
     assert.deepEqual(
       view.tools.map((t) => t.timing),
       [
         "On call start",
+        "During the call",
         "During the call",
         "During the call",
         "During the call",
@@ -223,7 +224,7 @@ describe("checkpoint view (pure)", () => {
     ])
       assert.ok(t.includes(part), part);
     for (const n of SIX) assert.ok(t.includes(n), n);
-    assert.equal((t.match(/\[ \]/g) ?? []).length, 6);
+    assert.equal((t.match(/\[ \]/g) ?? []).length, 7);
     assert.match(t, /commit the agent/i);
     assert.doesNotMatch(t, /cbr_|eyJ|Bearer [A-Za-z0-9]{16,}|secret_id/);
   });
@@ -284,7 +285,7 @@ describe("the admin queue", () => {
     const nextDay = await checkpointOf(db, new Date(NOW.getTime() + 20 * 3_600_000));
     assert.equal(nextDay.agentId, first.agentId);
     assert.equal(nextDay.jobId, first.jobId);
-    assert.equal(nextDay.tools.length, 6);
+    assert.equal(nextDay.tools.length, 7);
   });
 
   test("never leaks the credential that was issued, or any token, in the queue data", async () => {

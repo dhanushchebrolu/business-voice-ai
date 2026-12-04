@@ -130,6 +130,15 @@ export function fakeSarvam() {
           return { app_id: a.app_id, changed: [] };
         }
         const a = agent(args["agent_id"]);
+        // Like Sarvam's validator: a write that leaves the prompt naming a tool the agent no
+        // longer has is refused whole.
+        const dropsTransfer =
+          (
+            args["config"] as
+              { interaction_config?: { call_transfer_config?: unknown } } | undefined
+          )?.interaction_config?.call_transfer_config === null;
+        if (dropsTransfer && a.prompt.includes("tool:call_transfer"))
+          throw new SarvamMcpError("the prompt calls call_transfer, which the config removes", 400);
         if (args["config"] && !(quirks.ignoreConfig > 0 && quirks.ignoreConfig-- > 0))
           a.config = widenSwitch(merge(a.config, copy(args["config"] as Record<string, unknown>)));
         const vars = ((
@@ -145,11 +154,17 @@ export function fakeSarvam() {
         const next = edits ? edits[0]!.new_text : (args["prompt_append"] as string | undefined);
         // Like Sarvam (seen live 2026-12-03): a prompt naming a tool the agent lacks is refused,
         // and so is one naming a tool its state does not list (a tool switched off).
-        const missing = next
+        const missing: string[] = next
           ? OUTBOUND_AGENT_TOOLS.filter(
               (t) => next.includes(t) && !a.tools.some((x: { name: string }) => x.name === t),
             )
           : [];
+        // call_transfer exists only while the agent has a call transfer configured.
+        const transferOn = Boolean(
+          (a.config["interaction_config"] as { call_transfer_config?: unknown } | undefined)
+            ?.call_transfer_config,
+        );
+        if (next?.includes("tool:call_transfer") && !transferOn) missing.push("call_transfer");
         if (missing.length)
           throw new SarvamMcpError(`tool_not_found — Tool '${missing[0]}' not found`, 400);
         const off = next
@@ -249,6 +264,20 @@ export function fakeSarvam() {
           return {
             id: a.app_id,
             ...(inc.includes("variables") ? { variables: copy(a.variables) } : {}),
+            ...(inc.includes("call_handling")
+              ? {
+                  call_handling: {
+                    // Like Sarvam: unset optional fields read back as null.
+                    call_transfer_config: (() => {
+                      const c = (
+                        (v ? v.config : a.config)["interaction_config"] as
+                          { call_transfer_config?: Record<string, unknown> | null } | undefined
+                      )?.call_transfer_config;
+                      return c ? { ...copy(c), sip_headers: null, post_dial_digits: null } : null;
+                    })(),
+                  },
+                }
+              : {}),
             ...(inc.includes("tools")
               ? {
                   // Like Sarvam: the per-tool flag stays true; on/off is the state's list.

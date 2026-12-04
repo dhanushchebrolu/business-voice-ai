@@ -184,7 +184,13 @@ describe("sections follow the customer's tools and category", () => {
       ALL_IN.filter((t) => t !== "request_callback"),
     );
     assert.doesNotMatch(p, /request_callback|Callback request|Offer a callback/);
-    assert.match(p, /Never say anyone will call back/);
+    // The universal handoff still saves the enquiry, so its reply is the only promise allowed.
+    assert.match(p, /get back to the caller only after tool:save_enquiry replied SAVED, and never/);
+    const neither = prompt(
+      "inbound",
+      ALL_IN.filter((t) => t !== "request_callback" && t !== "save_enquiry"),
+    );
+    assert.match(neither, /Never say anyone will call back/);
   });
 
   test("healthcare businesses get medical emergency guidance; others a general one", () => {
@@ -296,6 +302,8 @@ describe("booking reply template (generated for both channels)", () => {
       "check_availability",
       "reschedule_appointment",
       "cancel_appointment",
+      // The handoff: its reply decides the fixed lines and whether to transfer.
+      "save_enquiry",
     ]);
     for (const tpl of [inboundTpl, outboundTpl])
       for (const t of tpl.tools)

@@ -187,7 +187,7 @@ describe("the six tool definitions (committed master version 2)", () => {
   test("timeouts, failure messages, reply templates and variable saving", () => {
     assert.deepEqual(
       SIX.map((n) => cfg(n).timeout_seconds),
-      [10, 10, 10, 20, 10, 10],
+      [10, 10, 10, 20, 10, 10, 10],
     );
     for (const n of [
       "get_business_info",
@@ -346,6 +346,7 @@ describe("master reference and prompt", () => {
       check_availability: false,
       book_appointment: false,
       request_callback: true,
+      save_enquiry: true,
       record_call_outcome: true,
     });
     const booking = await openOrder({ calendar_book: true, capture_lead: true });
@@ -460,7 +461,7 @@ describe("the tool-authentication checkpoint", () => {
     assert.equal(db.tables["agent_configs"]![0]!["sarvam_app_version"], 3);
     assert.equal(events(db, "tool_auth_confirmed").length, 1);
     const confirmed = events(db, "tool_auth_confirmed")[0]!["detail"] as { tools: unknown[] };
-    assert.equal(confirmed.tools.length, 6);
+    assert.equal(confirmed.tools.length, 7);
     assert.doesNotMatch(JSON.stringify(events(db)), /Bearer [A-Za-z0-9]{12}|secret_id/);
     // Idempotent: submitting again changes nothing and deploys nothing more.
     const again = await call(db, d, "submit_agent_result", {

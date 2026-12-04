@@ -12,7 +12,7 @@ import {
   WORK_ORDER_STATES_BY_ROLE,
 } from "./operator-bridge.server.ts";
 import { isProtectedCustomer } from "./protected-customers.ts";
-import { CLICKAI_TOOL_NAMES } from "./sarvam-agent-tools-spec.ts";
+import { CLICKAI_TOOL_NAMES, HANDOFF_VARIABLE_DEFINITION } from "./sarvam-agent-tools-spec.ts";
 import { SarvamMcpError, type SarvamMcp } from "./sarvam-mcp.server.ts";
 import { sanitizeDiagnostic } from "./voice-provisioning-job.ts";
 import { voiceLanguageMismatches } from "./sarvam-voice-catalog.ts";
@@ -98,6 +98,18 @@ const decodeEntities = (s: string) =>
 const staticBody = (t: StoredTool | undefined, name: string) =>
   t?.connector_config?.body?.find((b) => b?.name === name && b?.type === "static")?.value;
 
+/** Key order and null-valued keys (Sarvam fills defaults with null) do not count as a difference. */
+export function sortKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortKeys);
+  if (!v || typeof v !== "object") return v;
+  return Object.fromEntries(
+    Object.entries(v as Json)
+      .filter(([, x]) => x !== null)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, x]) => [k, sortKeys(x)]),
+  );
+}
+
 /** The fields whose drift would break a call; the rest is left as Sarvam stores it. */
 function toolDiffers(stored: StoredTool, spec: { connectorConfig: Json }, ref: string) {
   const want = spec.connectorConfig as {
@@ -105,9 +117,13 @@ function toolDiffers(stored: StoredTool, spec: { connectorConfig: Json }, ref: s
     method?: string;
     lifecycle?: string;
     timeout_seconds?: number;
+    body?: { name?: string; type?: string; value?: unknown }[];
   };
   const c = stored.connector_config ?? {};
+  // save_enquiry's transfer switch follows the customer's setting (docs/handoff-enquiries.md).
+  const ready = want.body?.find((b) => b.name === "transfer_ready" && b.type === "static")?.value;
   return (
+    (ready !== undefined && staticBody(stored, "transfer_ready") !== ready) ||
     c.url !== want.url ||
     (want.method ?? "POST") !== (c.method ?? "POST") ||
     (want.lifecycle ?? "run") !== (c.lifecycle ?? "run") ||
@@ -357,19 +373,24 @@ export async function buildCustomerAgent(
           params: { include: ["variables"] },
         })) as Vars
       ).variables ?? {};
-    const lacking = Object.keys(masterVars).filter((k) => !(k in ownVars));
+    // The handoff's transfer number is ClickAI's own variable: added even when the master lacks it.
+    const wanted: Record<string, Record<string, unknown>> = {
+      [HANDOFF_VARIABLE_DEFINITION.name]: { ...HANDOFF_VARIABLE_DEFINITION },
+      ...masterVars,
+    };
+    const lacking = Object.keys(wanted).filter((k) => !(k in ownVars));
     if (lacking.length) {
       const entries = Object.fromEntries(
         lacking.map((k) => [
           k,
-          Object.fromEntries(Object.entries(masterVars[k]!).filter(([, v]) => v !== null)),
+          Object.fromEntries(Object.entries(wanted[k]!).filter(([, v]) => v !== null)),
         ]),
       );
       await mcp.call("configure_agent", {
         agent_id: agentId,
         config: { llm_config: { agent_config: { agent_variables: entries } } },
       });
-      step("variables", "done", `added ${lacking.length} variable(s) from the master`);
+      step("variables", "done", `added ${lacking.length} variable(s): ${lacking.join(", ")}`);
     } else step("variables", "skipped", "all of the master's variables present");
 
     // Tools before the prompt: Sarvam refuses a prompt naming a tool the agent lacks
@@ -448,8 +469,53 @@ export async function buildCustomerAgent(
     step(
       "tools",
       changed.length ? "done" : "skipped",
-      changed.length ? changed.join(", ") : "all six present and correct",
+      changed.length ? changed.join(", ") : `all ${order.tools.length} present and correct`,
     );
+
+    // Human transfer (docs/handoff-enquiries.md). Sarvam refuses a prompt naming a tool the agent
+    // lacks, so switching it ON goes before the prompt and switching it OFF after the prompt no
+    // longer names it. A merge, read back like the voice; null switches it off.
+    const readTransfer = async (appVersion?: number) =>
+      (
+        (await mcp.call("agents", {
+          operation: "get",
+          id: agentId,
+          params: {
+            include: ["call_handling"],
+            ...(appVersion ? { app_version: appVersion } : {}),
+          },
+        })) as { call_handling?: { call_transfer_config?: unknown } }
+      ).call_handling?.call_transfer_config ?? null;
+    const transferMatches = (got: unknown) =>
+      order.callTransfer === null
+        ? got === null
+        : JSON.stringify(sortKeys(got)) === JSON.stringify(sortKeys(order.callTransfer));
+    const applyTransfer = async () => {
+      let ok = transferMatches(await readTransfer());
+      for (let i = 0; i < SET_TOOLS_RETRIES && !ok; i++) {
+        await mcp.call("configure_agent", {
+          agent_id: agentId,
+          config: { interaction_config: { call_transfer_config: order.callTransfer } },
+        });
+        ok = transferMatches(await readTransfer());
+      }
+      if (ok)
+        step(
+          "call_transfer",
+          "done",
+          order.callTransfer
+            ? "human transfer on (team number set per call)"
+            : "human transfer off",
+        );
+      else step("call_transfer", "failed", "Sarvam did not keep the call transfer setting");
+      return ok;
+    };
+    const transferFailed = () =>
+      finish(
+        "failed",
+        "Sarvam did not keep the human transfer setting. Build again; if it repeats, check the agent's call transfer in the Sarvam console.",
+      );
+    if (order.callTransfer && !(await applyTransfer())) return transferFailed();
 
     // Prompt.
     if (order.clone.prompt.action === "replace_prompt") {
@@ -480,6 +546,7 @@ export async function buildCustomerAgent(
         step("prompt", "done", "prompt replaced with the customer's");
       }
     } else step("prompt", "skipped", "the master's committed prompt is this customer's");
+    if (!order.callTransfer && !(await applyTransfer())) return transferFailed();
 
     // Read back the draft.
     // On or off is the state's tool list: Sarvam's per-tool "enabled" stays true after
@@ -547,7 +614,7 @@ export async function buildCustomerAgent(
           `In the Sarvam console open agent ${agentId}; on each of these tools select the credential "${secret!.name}" and save: ${noAuth.map((t) => t.name).join(", ")}. Do not commit. Then press "Credentials selected: verify now" (or wait: the scheduler re-checks every few minutes).`,
         );
       }
-      step("credentials", "done", `all six tools use ${secret!.name}`);
+      step("credentials", "done", `all ${order.tools.length} tools use ${secret!.name}`);
 
       // The draft may have changed since the read-back (the console step is a person's): never
       // commit unless each tool is still on or off as the work order says.
@@ -625,6 +692,14 @@ export async function buildCustomerAgent(
         );
         return await finish("failed", "Build again; nothing was registered.");
       }
+      if (!transferMatches(await readTransfer(version))) {
+        step(
+          "verify",
+          "failed",
+          `committed version ${version} does not carry the human transfer setting`,
+        );
+        return await finish("failed", "Build again; nothing was registered.");
+      }
       const bad = evidence.filter((e) => e.authType === "none").map((e) => e.name);
       if (bad.length) {
         step(
@@ -640,7 +715,7 @@ export async function buildCustomerAgent(
       step(
         "verify",
         "done",
-        `committed version ${version} read back: six tools, credential, agent_ref, voice and languages correct`,
+        `committed version ${version} read back: ${order.tools.length} tools, credential, agent_ref, human transfer, voice and languages correct`,
       );
 
       const submitted = await submitAgentResult(

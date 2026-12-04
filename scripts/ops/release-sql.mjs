@@ -19,6 +19,7 @@ export const APPLIED = "20261210090000";
 const NAMES = {
   20261211090000: "sarvam_mcp_connection",
   20261212090000: "voice_language_all_languages",
+  20261214090000: "call_handoff_enquiries",
 };
 /** The release's migrations, in the order they are applied. */
 export const PENDING = Object.keys(NAMES).sort();
@@ -29,7 +30,10 @@ const GENERATOR = "scripts/build-gate-outbound-package.mjs";
 const KINDS = ["execute", "verify", "rollback"];
 // The store can be applied before the deploy: the running code never reads it.
 // The order the gate asks the operator to confirm, as part of the approval phrase.
-const AFTER_DEPLOY = { 20261212090000: " BEFORE THE NEW WORKER SERVES TRAFFIC" };
+const AFTER_DEPLOY = {
+  20261212090000: " BEFORE THE NEW WORKER SERVES TRAFFIC",
+  20261214090000: " BEFORE THE NEW WORKER SERVES TRAFFIC",
+};
 const APPROVAL = "gate_outbound.operator_approval";
 const EMPTY_APPROVAL = `SELECT set_config('${APPROVAL}', '', true)`;
 

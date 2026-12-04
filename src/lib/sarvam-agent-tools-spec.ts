@@ -32,9 +32,37 @@ export const CLICKAI_TOOL_NAMES = [
   "check_availability",
   "book_appointment",
   "request_callback",
+  "save_enquiry",
   "record_call_outcome",
 ] as const;
 export type ClickAiToolName = (typeof CLICKAI_TOOL_NAMES)[number];
+
+/** Agent variable save_enquiry fills with the team number; call_transfer dials it. */
+export const HANDOFF_TRANSFER_VARIABLE = "handoff_transfer_number";
+
+/**
+ * The platform call transfer on a customer's agent with human transfer on: blind, to the number
+ * save_enquiry put in HANDOFF_TRANSFER_VARIABLE at the moment of the handoff, so a changed team
+ * number takes effect on the next call without rebuilding the agent.
+ */
+export const CALL_TRANSFER_CONFIG = {
+  type: "blind",
+  destination: {
+    type: "dynamic",
+    value: { type: "dynamic", value: HANDOFF_TRANSFER_VARIABLE },
+  },
+} as const;
+
+/** The agent variable it needs, created on the customer's agent when the master lacks it. */
+export const HANDOFF_VARIABLE_DEFINITION = {
+  name: HANDOFF_TRANSFER_VARIABLE,
+  value: "",
+  description: "The business team's number for this call's human transfer, set by ClickAI",
+  is_agent_updatable: false,
+  needs_initial_value: false,
+  update_post_interaction: false,
+  type: "string",
+} as const;
 
 export type ToolType = "webhook" | "webhook_on_start" | "webhook_on_end";
 
@@ -135,7 +163,34 @@ export interface ToolDefinition {
 export const agentRef = (role: "inbound" | "outbound", agentConfigId: string) =>
   `${role}:${agentConfigId}`;
 
-export function clickAiToolDefinitions(baseUrl: string, ref?: string): ToolDefinition[] {
+/**
+ * What the agent says after save_enquiry, decided by ClickAI's reply, never by the model: the
+ * fixed lines of the universal handoff (docs/handoff-enquiries.md). English; the platform speaks
+ * them in the caller's language.
+ */
+export const HANDOFF_LINES = {
+  ask: "Would you like me to connect you with a member of our team?",
+  unable:
+    "I'm unable to connect you right now, but I've saved your enquiry. My team will get back to you.",
+  declined: "No problem. I've saved your enquiry, and my team will get back to you.",
+} as const;
+
+export const SAVE_ENQUIRY_TEMPLATE =
+  '{% if ok and transfer == "start" %}CONNECT NOW{% if not saved %} (the enquiry could not be saved){% endif %}: say you are connecting them to a member of the team, then call tool:call_transfer. If the transfer fails or the call comes back to you, call tool:save_enquiry again with consent accepted and transfer_status failed.' +
+  `{% elif ok and saved and transfer_outcome == "failed" %}SAVED, TRANSFER FAILED: say exactly: ${HANDOFF_LINES.unable}` +
+  `{% elif ok and saved and consent == "declined" %}SAVED: say exactly: ${HANDOFF_LINES.declined}` +
+  `{% elif ok and saved %}SAVED, NOT CONNECTED: say exactly: ${HANDOFF_LINES.unable}` +
+  "{% else %}NOT SAVED: the enquiry could not be saved. Do not say it is saved or that anyone will get back to them. Apologise and give the business phone number from the business facts.{% endif %}";
+
+/**
+ * `transfer`: this customer's agent is built with the platform call transfer (human transfer on
+ * and a team number set), so save_enquiry may tell it to start one.
+ */
+export function clickAiToolDefinitions(
+  baseUrl: string,
+  ref?: string,
+  options: { transfer?: boolean } = {},
+): ToolDefinition[] {
   const root = `${baseUrl.replace(/\/+$/, "")}/api/public/sarvam/agent`;
   const tools: ToolDefinition[] = [
     {
@@ -269,6 +324,61 @@ export function clickAiToolDefinitions(baseUrl: string, ref?: string): ToolDefin
         timeout_seconds: 10,
         resp_template:
           "{% if ok and recorded %}RECORDED: the callback request is saved. You may tell the caller the team will call them back (no time promised).{% else %}NOT RECORDED: the callback request could not be saved. Do not say anyone will call. Apologise and give the business phone number from the business facts so they can call.{% endif %}",
+      },
+    },
+    {
+      name: "save_enquiry",
+      toolType: "webhook",
+      lifecycle: "run",
+      enabledBy: "always",
+      description:
+        "Saves a question the agent could not answer for the business team in ClickAI, with whether the caller wants to be connected to the team. Call it right after the caller answers the connect question, before saying anything else. The reply says exactly what to say and whether to transfer.",
+      connectorConfig: {
+        url: `${root}/tools/save_enquiry`,
+        method: "POST",
+        lifecycle: "run",
+        body: [
+          INTERACTION,
+          CALLER("caller_number"),
+          LLM(
+            "question",
+            "The caller's question that could not be answered, in their own words translated to English. Required.",
+            true,
+          ),
+          LLM(
+            "reason",
+            "In a few English words, why it could not be answered, for example: not in the business information, needs a staff decision, caller asked for a person.",
+            true,
+          ),
+          {
+            enum: ["accepted", "declined"],
+            name: "consent",
+            type: "llm_prompt",
+            required: true,
+            param_type: "One of a list",
+            description:
+              "accepted if the caller said yes to being connected with a member of the team, declined if they said no.",
+            isInputProperty: true,
+          },
+          LLM(
+            "customer_name",
+            "The caller's name exactly as they said it; empty if not given. Never invent one.",
+            false,
+          ),
+          LLM(
+            "transfer_status",
+            "Only 'failed' when you call this again because tool:call_transfer failed or the call came back to you; otherwise empty.",
+            false,
+          ),
+          { name: "transfer_ready", type: "static", value: options.transfer ? "true" : "false" },
+        ],
+        on_failure:
+          "I couldn't save your enquiry just now. Please call the business directly on the number I can give you.",
+        timeout_seconds: 10,
+        resp_template: SAVE_ENQUIRY_TEMPLATE,
+        save_to_variables: [
+          { response_path: "transfer_number", variable_name: HANDOFF_TRANSFER_VARIABLE },
+        ],
       },
     },
     {

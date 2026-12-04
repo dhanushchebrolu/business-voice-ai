@@ -25,7 +25,9 @@ import { MASTER_AGENT_TOOLS, UNIVERSAL_AGENT_TEMPLATE_VERSION } from "./universa
 export function masterAgentSpec(baseUrl: string) {
   const config = sarvamToolConfiguration(baseUrl, "inbound", {
     healthcare: false,
-    tools: [...MASTER_AGENT_TOOLS],
+    // The master has no call transfer configured, so its prompt never names call_transfer;
+    // a customer with human transfer gets its own prompt (docs/handoff-enquiries.md).
+    tools: MASTER_AGENT_TOOLS.filter((t) => t !== "call_transfer"),
   });
   const instructions = sarvamSafePrompt(config.systemPrompt).text;
   const sha256 = createHash("sha256").update(instructions).digest("hex");

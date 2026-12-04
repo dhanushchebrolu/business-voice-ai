@@ -85,6 +85,7 @@ describe("universal agent configuration", () => {
     assert.deepEqual(cfg.tools.enable, [
       "clickai_business_context",
       "get_business_info",
+      "save_enquiry",
       "record_call_outcome",
     ]);
     assert.deepEqual(cfg.blockers, []);
@@ -161,7 +162,7 @@ describe("universal agent configuration", () => {
     );
     assert.equal(a.fingerprint, b.fingerprint);
     assert.notEqual(a.fingerprint, c.fingerprint);
-    assert.match(a.fingerprint, /^u1-[0-9a-f]{8}$/);
+    assert.match(a.fingerprint, /^u2-[0-9a-f]{8}$/);
   });
 });
 

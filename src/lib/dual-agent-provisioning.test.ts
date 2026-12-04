@@ -53,9 +53,9 @@ describe("agent roles", () => {
       assert.equal(roleAllowsAgentApi("inbound", t), true, String(t));
   });
 
-  test("only the callback endpoint is forbidden for outbound; the template and the gate agree", () => {
+  test("only the callback and handoff endpoints are forbidden for outbound; the template and the gate agree", () => {
     const writes = AGENT_TOOLS.filter((t) => !roleAllowsAgentApi("outbound", t));
-    assert.deepEqual([...writes].sort(), ["request_callback"]);
+    assert.deepEqual([...writes].sort(), ["request_callback", "save_enquiry"]);
     for (const t of OUTBOUND_FORBIDDEN_TOOLS)
       assert.ok(!(OUTBOUND_AGENT_TOOLS as readonly string[]).includes(t), t);
     for (const t of OUTBOUND_AGENT_TOOLS)
@@ -166,7 +166,7 @@ describe("central templates", () => {
       /^o7-[0-9a-f]{8}$/,
       "outbound template version 7 (language rules, appointment tools)",
     );
-    assert.match(buildUniversalAgentConfig(snapshot({}), VOICE).fingerprint, /^u1-[0-9a-f]{8}$/);
+    assert.match(buildUniversalAgentConfig(snapshot({}), VOICE).fingerprint, /^u2-[0-9a-f]{8}$/);
   });
 
   test("tenant isolation: the prompt follows capabilities and category, never a customer's own data", () => {

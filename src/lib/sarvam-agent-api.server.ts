@@ -1,5 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { agentRef } from "./sarvam-agent-tools-spec.ts";
+import {
+  agentRef,
+  HANDOFF_TRANSFER_VARIABLE,
+  SAVE_ENQUIRY_TEMPLATE,
+} from "./sarvam-agent-tools-spec.ts";
 import type { Database, Json } from "@/integrations/supabase/types";
 import {
   buildSarvamClientContext,
@@ -8,6 +12,12 @@ import {
 import type { ToolExecutionContext } from "./ai-tools.server.ts";
 import { zonedWallTimeToUtc } from "./calendar/timezone.ts";
 import { normalizeCustomerPhone } from "./phone-number.ts";
+import {
+  handoffDecision,
+  parseConsent,
+  saveHandoffEnquiry,
+  transferNumberFor,
+} from "./handoff-enquiry.server.ts";
 import { UNRESOLVED_SARVAM_STATUSES } from "./sarvam-call-review.ts";
 import {
   checkInboundAdmission,
@@ -100,6 +110,16 @@ export interface AuthenticatedIntegration {
 }
 
 type Client = SupabaseClient<Database>;
+
+/**
+ * The caller of an inbound Sarvam call, as E.164. Sarvam's user_identifier is the number in
+ * Indian national format with its trunk 0 ("07900690030", seen live 2026-12-04), because the
+ * call lands on an Indian number; read without a country it was refused and every callback
+ * failed with NO_CALLER_NUMBER. Numbers already in + form keep their own country.
+ */
+export function sarvamCallerPhone(raw: string): string | null {
+  return normalizeCustomerPhone(raw, "IN");
+}
 
 /**
  * A test call: from a number on the customer's test list, or from Sarvam's own test chat and
@@ -369,6 +389,7 @@ export const AGENT_TOOLS = [
   "reschedule_appointment",
   "cancel_appointment",
   "request_callback",
+  "save_enquiry",
   "record_call_outcome",
 ] as const;
 
@@ -1004,7 +1025,7 @@ export async function recordCallOutcome(
   const facts = callFacts(await readCallEvents(deps, auth, interactionId));
   const optedOut = isOptedOutValue(input.optedOut);
   const callerRaw = input.callerNumber ?? "";
-  const callerPhone = normalizeCustomerPhone(callerRaw.slice(0, 40), null);
+  const callerPhone = sarvamCallerPhone(callerRaw.slice(0, 40));
   const testCall = isTestCaller(callerRaw, callerPhone, auth.testCallerNumbers);
 
   let suppressedLeadId: string | null = null;
@@ -1378,7 +1399,7 @@ export async function handleSarvamAgentRequest(
           "Not booked yet: ask for the person's name, then book again.",
         );
       const caller = outboundCall?.phone ?? str(body, "customer_phone", 200) ?? "";
-      const phone = normalizeCustomerPhone(caller, null);
+      const phone = outboundCall ? normalizeCustomerPhone(caller, null) : sarvamCallerPhone(caller);
       const start = zonedWallTimeToUtc(date, time, business.timezone);
       const end = new Date(start.getTime() + duration * 60_000);
       if (isTestCaller(caller, phone, auth.testCallerNumbers)) {
@@ -1446,6 +1467,73 @@ export async function handleSarvamAgentRequest(
       (await saveCallLead(deps, auth, interactionId, lead))?.id ?? null;
     const callEvents = () => readCallEvents(deps, auth, interactionId);
 
+    if (tool === "save_enquiry") {
+      // Every customer's agent, whatever its capabilities: the enquiry is saved before any
+      // transfer is started, and the reply tells the agent exactly what to say.
+      if (!interactionId)
+        return json({ ok: false, error: "interaction_id is required to save an enquiry" }, 400);
+      const consent = parseConsent(body["consent"]);
+      const transferFailed = str(body, "transfer_status", 20)?.toLowerCase() === "failed";
+      const question = str(body, "question", 2000) ?? null;
+      if (!consent || (!question && !transferFailed))
+        return json(
+          { ok: false, error: "consent (accepted or declined) and question are required" },
+          400,
+        );
+      const raw = str(body, "caller_number", 200) ?? "";
+      const phone = sarvamCallerPhone(raw);
+      const transferNumber =
+        consent === "accepted" && !transferFailed
+          ? await transferNumberFor(deps.supabaseAdmin, auth)
+          : null;
+      const decision = handoffDecision({
+        consent,
+        transferFailed,
+        transferReady: str(body, "transfer_ready", 10) === "true",
+        transferNumber,
+      });
+      const reply = (saved: boolean, extra: Record<string, unknown> = {}) =>
+        json({
+          ok: true,
+          saved,
+          consent,
+          transfer: decision.transfer,
+          transfer_outcome: decision.outcome,
+          ...(decision.transfer === "start" ? { transfer_number: transferNumber } : {}),
+          ...extra,
+        });
+      if (isTestCaller(raw, phone, auth.testCallerNumbers)) {
+        await audit(deps, auth, "handoff", "ok", interactionId, {
+          test_call: true,
+          consent,
+          transfer_outcome: decision.outcome,
+        });
+        return reply(true, { test_call: true });
+      }
+      const leadId = await callLeadId(auth.integrationId, interactionId);
+      const saved = await saveHandoffEnquiry(deps.supabaseAdmin, {
+        leadId,
+        organizationId: auth.organizationId,
+        businessId: auth.businessId,
+        agentConfigId: auth.agentConfigId,
+        interactionId,
+        phone,
+        name: str(body, "customer_name", 200) ?? null,
+        question,
+        reason: str(body, "reason", 200) ?? null,
+        consent,
+        outcome: decision.outcome,
+        at: now,
+      });
+      await audit(deps, auth, "handoff", saved ? "ok" : "error", interactionId, {
+        lead_id: saved ? leadId : null,
+        consent,
+        transfer_outcome: decision.outcome,
+        ...(saved ? {} : { error_code: "ENQUIRY_NOT_SAVED" }),
+      });
+      return reply(saved, saved ? {} : { error: { code: "ENQUIRY_NOT_SAVED" } });
+    }
+
     if (tool === "request_callback") {
       // Mid-call: the agent promises a callback only after this reports recorded=true.
       if (!interactionId)
@@ -1494,7 +1582,7 @@ export async function handleSarvamAgentRequest(
       }
       if (known.callback_recorded) return json({ ok: true, recorded: true, duplicate: true });
       const raw = str(body, "caller_number", 200) ?? "";
-      const phone = normalizeCustomerPhone(raw, null);
+      const phone = sarvamCallerPhone(raw);
       if (isTestCaller(raw, phone, auth.testCallerNumbers)) {
         // Test callers follow the success path so conversations can be tested; nothing is saved.
         await audit(deps, auth, "callback", "ok", interactionId, {
@@ -1848,6 +1936,25 @@ function inboundToolConfiguration(
           "Saves a callback request as a lead now. Promise a callback only when it replies recorded=true.",
       },
       {
+        name: "save_enquiry",
+        lifecycle: "run",
+        method: "POST",
+        url: `${base}/tools/save_enquiry`,
+        auth,
+        body: {
+          interaction_id: "@Interaction ID",
+          caller_number: "@User Identifier",
+          question: "the caller's unanswered question, in their words translated to English",
+          reason: "why it could not be answered",
+          consent: "accepted or declined: whether they want to be connected to the team",
+          customer_name: "the caller's name (optional)",
+          transfer_status: "failed only when the transfer failed (optional)",
+        },
+        purpose:
+          "Saves an unanswered enquiry for the team, with the caller's answer to being connected. The reply says what to say and whether to transfer.",
+        responseTemplate: SAVE_ENQUIRY_TEMPLATE,
+      },
+      {
         name: "record_call_outcome",
         lifecycle: "on_end",
         method: "POST",
@@ -1867,10 +1974,14 @@ function inboundToolConfiguration(
           "Records the call's outcome once per call and saves a lead for callback requests and named enquiries, never for a caller who opted out.",
       },
     ],
-    inputVariables: contextVars.map((name) => ({
-      name,
-      defaultValue: name === "context_status" ? "unavailable" : "",
-    })),
+    inputVariables: [
+      ...contextVars.map((name) => ({
+        name,
+        defaultValue: name === "context_status" ? "unavailable" : "",
+      })),
+      // Filled by save_enquiry at the handoff, read by the platform call transfer.
+      { name: HANDOFF_TRANSFER_VARIABLE, defaultValue: "" },
+    ],
     outputVariables: [
       {
         name: "call_outcome",
