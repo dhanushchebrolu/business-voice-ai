@@ -797,6 +797,10 @@ describe("universal human handoff on every new agent (docs/handoff-enquiries.md)
     assert.equal(ready(saveEnquiry(a)), "false");
     assert.ok(saveEnquiry(a).enabled, "the handoff is on whatever the capabilities");
     assert.ok("handoff_transfer_number" in a.variables);
+    // The attempt count only ClickAI sets: the model cannot change it.
+    const attempt = a.variables["handoff_transfer_attempt"] as Record<string, unknown>;
+    assert.equal(attempt["value"], "", "empty, read as 0");
+    assert.equal(attempt["is_agent_updatable"], false);
     assert.equal(
       (a.config["interaction_config"] as { call_transfer_config?: unknown } | undefined)
         ?.call_transfer_config ?? null,

@@ -12,7 +12,7 @@ import {
   WORK_ORDER_STATES_BY_ROLE,
 } from "./operator-bridge.server.ts";
 import { isProtectedCustomer } from "./protected-customers.ts";
-import { CLICKAI_TOOL_NAMES, HANDOFF_VARIABLE_DEFINITION } from "./sarvam-agent-tools-spec.ts";
+import { CLICKAI_TOOL_NAMES, HANDOFF_VARIABLE_DEFINITIONS } from "./sarvam-agent-tools-spec.ts";
 import { SarvamMcpError, type SarvamMcp } from "./sarvam-mcp.server.ts";
 import { sanitizeDiagnostic } from "./voice-provisioning-job.ts";
 import { voiceLanguageMismatches } from "./sarvam-voice-catalog.ts";
@@ -373,9 +373,10 @@ export async function buildCustomerAgent(
           params: { include: ["variables"] },
         })) as Vars
       ).variables ?? {};
-    // The handoff's transfer number is ClickAI's own variable: added even when the master lacks it.
+    // The handoff's transfer number and attempt are ClickAI's own variables: added even when the
+    // master lacks them.
     const wanted: Record<string, Record<string, unknown>> = {
-      [HANDOFF_VARIABLE_DEFINITION.name]: { ...HANDOFF_VARIABLE_DEFINITION },
+      ...Object.fromEntries(HANDOFF_VARIABLE_DEFINITIONS.map((d) => [d.name, { ...d }])),
       ...masterVars,
     };
     const lacking = Object.keys(wanted).filter((k) => !(k in ownVars));

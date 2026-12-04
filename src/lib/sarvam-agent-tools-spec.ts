@@ -53,6 +53,15 @@ export const CALL_TRANSFER_CONFIG = {
   },
 } as const;
 
+/**
+ * What every save_enquiry reply that does not start a transfer writes into
+ * HANDOFF_TRANSFER_VARIABLE, so a team number saved by an earlier attempt on the call cannot be
+ * dialled again. Not empty: Sarvam documents no clearing by "" or by an omitted field, only that
+ * a reply field is saved into the variable, which is how the number gets there. No digits and no
+ * "sip:" scheme, so it is never an E.164 or SIP destination: a transfer to it can only fail.
+ */
+export const HANDOFF_NO_DESTINATION = "none";
+
 /** The agent variable it needs, created on the customer's agent when the master lacks it. */
 export const HANDOFF_VARIABLE_DEFINITION = {
   name: HANDOFF_TRANSFER_VARIABLE,
@@ -63,6 +72,27 @@ export const HANDOFF_VARIABLE_DEFINITION = {
   update_post_interaction: false,
   type: "string",
 } as const;
+
+/**
+ * Agent variable save_enquiry fills with the call's transfer attempt count, sent back on every
+ * save_enquiry: a transfer starts (or a failure is recorded) only when it matches the lead's
+ * count, so a delayed duplicate of an earlier request never starts another transfer.
+ */
+export const HANDOFF_ATTEMPT_VARIABLE = "handoff_transfer_attempt";
+
+/** Every ClickAI handoff variable, created on the customer's agent when the master lacks them. */
+export const HANDOFF_VARIABLE_DEFINITIONS = [
+  HANDOFF_VARIABLE_DEFINITION,
+  {
+    name: HANDOFF_ATTEMPT_VARIABLE,
+    value: "", // read as 0 (parseTransferAttempt)
+    description: "How many transfers ClickAI started on this call, set by ClickAI",
+    is_agent_updatable: false,
+    needs_initial_value: false,
+    update_post_interaction: false,
+    type: "string",
+  },
+] as const;
 
 export type ToolType = "webhook" | "webhook_on_start" | "webhook_on_end";
 
@@ -371,6 +401,7 @@ export function clickAiToolDefinitions(
             false,
           ),
           { name: "transfer_ready", type: "static", value: options.transfer ? "true" : "false" },
+          AGENT_VAR("transfer_attempt", HANDOFF_ATTEMPT_VARIABLE),
         ],
         on_failure:
           "I couldn't save your enquiry just now. Please call the business directly on the number I can give you.",
@@ -378,6 +409,7 @@ export function clickAiToolDefinitions(
         resp_template: SAVE_ENQUIRY_TEMPLATE,
         save_to_variables: [
           { response_path: "transfer_number", variable_name: HANDOFF_TRANSFER_VARIABLE },
+          { response_path: "transfer_attempt", variable_name: HANDOFF_ATTEMPT_VARIABLE },
         ],
       },
     },

@@ -34,6 +34,7 @@ import {
 } from "@/components/app/primitives";
 import { describeQueryError } from "@/lib/query-error";
 import { ServiceLocked } from "@/components/app/ServiceLocked";
+import { HandoffSettingsCard } from "@/components/app/HandoffSettingsCard";
 import { featureLocksQuery } from "@/lib/access";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -201,7 +202,6 @@ function AgentPage() {
           voice_id: form.voice_id,
           speaking_pace: form.speaking_pace,
           after_hours_behavior: form.after_hours_behavior,
-          transfer_number: form.transfer_number || null,
           custom_personality: form.custom_personality || null,
           // Off = automatic greeting (an empty stored greeting).
           greeting: form.custom_greeting ? form.greeting : "",
@@ -425,7 +425,8 @@ function AgentPage() {
             description="What the receptionist is allowed to do on a call."
           >
             <ul className="space-y-2">
-              {CAPABILITIES.map((cap) => (
+              {/* Human transfer has its own card below, with its number and verification. */}
+              {CAPABILITIES.filter((cap) => cap.id !== "transfer_to_human").map((cap) => (
                 <li
                   key={cap.id}
                   className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2.5"
@@ -450,13 +451,6 @@ function AgentPage() {
             description="What happens when the agent cannot help."
           >
             <div className="space-y-4">
-              <FieldRow label="Transfer number">
-                <Input
-                  value={form.transfer_number}
-                  onChange={(e) => setForm({ ...form, transfer_number: e.target.value })}
-                  placeholder="+91 98765 43210"
-                />
-              </FieldRow>
               <FieldRow label="After-hours behaviour">
                 <Select
                   value={form.after_hours_behavior}
@@ -468,12 +462,13 @@ function AgentPage() {
                   <SelectContent>
                     <SelectItem value="take_message">Take a message</SelectItem>
                     <SelectItem value="answer_normally">Answer questions normally</SelectItem>
-                    <SelectItem value="transfer">Transfer to the number above</SelectItem>
+                    <SelectItem value="transfer">Transfer to the human handoff number</SelectItem>
                   </SelectContent>
                 </Select>
               </FieldRow>
             </div>
           </SectionCard>
+          {business ? <HandoffSettingsCard businessId={business.id} /> : null}
         </TabsContent>
 
         <TabsContent value="instructions" className="mt-4">

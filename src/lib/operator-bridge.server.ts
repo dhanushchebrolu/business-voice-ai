@@ -503,9 +503,9 @@ export async function getWorkOrder(admin: Admin, runId: string, deps: WorkOrderD
 
   // Fixed on every tool: ClickAI refuses a call whose credential belongs to another agent.
   const ref = agentRef("inbound", agent.id);
-  // Human transfer on with a valid team number: the agent gets the platform call transfer, and its
+  // Human transfer on: the agent gets the platform call transfer (team number set per call), and its
   // save_enquiry tells ClickAI it can start one (docs/handoff-enquiries.md).
-  const transfer = Boolean(config.callTransferNumber);
+  const transfer = config.callTransfer;
   const toolSpecs = clickAiToolDefinitions(deps.baseUrl, ref, { transfer }).map((d) => ({
     name: d.name,
     toolType: d.toolType,

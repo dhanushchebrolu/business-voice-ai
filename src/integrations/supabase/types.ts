@@ -147,6 +147,9 @@ export type Database = {
           speaking_pace: number;
           status: string;
           transfer_number: string | null;
+          transfer_verification_interaction_id: string | null;
+          transfer_verified_at: string | null;
+          transfer_verified_number: string | null;
           updated_at: string;
           voice_id: string;
         };
@@ -181,6 +184,9 @@ export type Database = {
           speaking_pace?: number;
           status?: string;
           transfer_number?: string | null;
+          transfer_verification_interaction_id?: string | null;
+          transfer_verified_at?: string | null;
+          transfer_verified_number?: string | null;
           updated_at?: string;
           voice_id?: string;
         };
@@ -215,6 +221,9 @@ export type Database = {
           speaking_pace?: number;
           status?: string;
           transfer_number?: string | null;
+          transfer_verification_interaction_id?: string | null;
+          transfer_verified_at?: string | null;
+          transfer_verified_number?: string | null;
           updated_at?: string;
           voice_id?: string;
         };
@@ -1426,6 +1435,10 @@ export type Database = {
           handoff_consent: string | null;
           interaction_id: string | null;
           transfer_outcome: string | null;
+          transfer_attempts: number;
+          transfer_checked_at: string | null;
+          transfer_end_reason: string | null;
+          transfer_leg_status: string | null;
           unanswered_reason: string | null;
           asked_about: string | null;
           business_id: string | null;
@@ -1451,6 +1464,10 @@ export type Database = {
           handoff_consent?: string | null;
           interaction_id?: string | null;
           transfer_outcome?: string | null;
+          transfer_attempts?: number;
+          transfer_checked_at?: string | null;
+          transfer_end_reason?: string | null;
+          transfer_leg_status?: string | null;
           unanswered_reason?: string | null;
           asked_about?: string | null;
           business_id?: string | null;
@@ -1476,6 +1493,10 @@ export type Database = {
           handoff_consent?: string | null;
           interaction_id?: string | null;
           transfer_outcome?: string | null;
+          transfer_attempts?: number;
+          transfer_checked_at?: string | null;
+          transfer_end_reason?: string | null;
+          transfer_leg_status?: string | null;
           unanswered_reason?: string | null;
           asked_about?: string | null;
           business_id?: string | null;

@@ -1,35 +1,59 @@
 {
-  "supabase/migrations/20261215090000_sarvam_agent_events_detail_update.sql": [
-    "cad71b3f3f672b2ae34e5a45 GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role"
+  "supabase/migrations/20261216090000_handoff_transfer_destination.sql": [
+    "7dad9b0c452ee66c3174ddc8 ALTER TABLE public.agent_configs ADD COLUMN IF NOT EXISTS transfer_verified_number text, A",
+    "2124e1bf4ed54f92a2a8043f ALTER TABLE public.agent_configs DROP CONSTRAINT IF EXISTS agent_configs_transfer_verified",
+    "4ce8656ab44be797c54a81f5 ALTER TABLE public.agent_configs ADD CONSTRAINT agent_configs_transfer_verified_check CHEC",
+    "26e4c98ef633e9826ef6db93 ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS transfer_end_reason text, ADD COLUMN IF ",
+    "79661735ceb3a7819b532f14 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_outcome_check",
+    "eff0b470bbea746dde87978a ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
+    "3c4c257f864735e008c80fba ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check",
+    "0562827294d9ccd59e5ce39c ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_evidence_check CHECK (char_length(t",
+    "8e425426d73915550675e46c CREATE INDEX IF NOT EXISTS idx_leads_transfer_pending ON public.leads (handoff_at) WHERE t"
   ],
-  "docs/production-rollback-20261215090000-sarvam-agent-events-detail-update.sql": [
+  "docs/production-rollback-20261216090000-handoff-transfer-destination.sql": [
     "a8402858d4f1e1d27afee976 BEGIN",
-    "b85a5d34e85c8f918a850685 REVOKE UPDATE (detail) ON public.sarvam_agent_events FROM service_role",
+    "912547ca4d62fa16e67b916d DROP INDEX IF EXISTS public.idx_leads_transfer_pending",
+    "09f4bc0f9d2c3fc42d6e424a UPDATE public.leads SET transfer_outcome = 'attempted' WHERE transfer_outcome IN ('initiat",
+    "44507c5322ecded48c4dc354 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check, DROP CON",
+    "89e67a261418b0ac12e2c0e5 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
+    "26296ba90dbf642ce65835b3 ALTER TABLE public.agent_configs DROP CONSTRAINT IF EXISTS agent_configs_transfer_verified",
     "79663c1d3b43ceaf9ee728e5 COMMIT"
   ],
-  "docs/gate-outbound-execute-20261215090000.sql": [
+  "docs/gate-outbound-execute-20261216090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "0b7c6bf7c91e33cf69e380a7 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
-    "cad71b3f3f672b2ae34e5a45 GRANT UPDATE (detail) ON public.sarvam_agent_events TO service_role",
-    "9e32c942d1dcae61e0804ade INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
-    "9db0aaa8da370bfeca146927 DO $check$BEGIN IF NOT (has_column_privilege('service_role', 'public.sarvam_agent_events',",
-    "f18fa03b16de148809e8647a SELECT json_build_object( 'applied', '20261215090000', 'system_identifier', (SELECT system"
+    "0ab9dd2fa12a38241e038298 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "7dad9b0c452ee66c3174ddc8 ALTER TABLE public.agent_configs ADD COLUMN IF NOT EXISTS transfer_verified_number text, A",
+    "2124e1bf4ed54f92a2a8043f ALTER TABLE public.agent_configs DROP CONSTRAINT IF EXISTS agent_configs_transfer_verified",
+    "4ce8656ab44be797c54a81f5 ALTER TABLE public.agent_configs ADD CONSTRAINT agent_configs_transfer_verified_check CHEC",
+    "26e4c98ef633e9826ef6db93 ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS transfer_end_reason text, ADD COLUMN IF ",
+    "79661735ceb3a7819b532f14 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_outcome_check",
+    "eff0b470bbea746dde87978a ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
+    "3c4c257f864735e008c80fba ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check",
+    "0562827294d9ccd59e5ce39c ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_evidence_check CHECK (char_length(t",
+    "8e425426d73915550675e46c CREATE INDEX IF NOT EXISTS idx_leads_transfer_pending ON public.leads (handoff_at) WHERE t",
+    "3bf26bff11d1b5728180a1ee INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('202",
+    "8fb7630e18de063c04ca5ebe DO $check$BEGIN IF NOT (EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schem",
+    "389e291c13b9f46de5de71b3 SELECT json_build_object( 'applied', '20261216090000', 'system_identifier', (SELECT system"
   ],
-  "docs/gate-outbound-verify-20261215090000.sql": [
+  "docs/gate-outbound-verify-20261216090000.sql": [
     "4446d71319685acdbe42439f begin transaction read only",
-    "3bb207186337b76940932cd4 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
+    "d4ee73599ab0469e4a5a09c9 SELECT json_build_object( 'all_pass', (SELECT system_identifier::text FROM pg_control_syst",
     "da25480fb483e6ce3d30f1a1 rollback"
   ],
-  "docs/gate-outbound-rollback-20261215090000.sql": [
+  "docs/gate-outbound-rollback-20261216090000.sql": [
     "4554a9b04ca5377a8e5875d7 SET LOCAL lock_timeout = '5s'",
     "af8c77041b4653fc273f2a34 SET LOCAL statement_timeout = '60s'",
     "d8b7bf3496ff0b232c626981 SELECT set_config('gate_outbound.operator_approval', '', true)",
-    "5c9f5a6d0a1b1befdc8bdcab DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
-    "b85a5d34e85c8f918a850685 REVOKE UPDATE (detail) ON public.sarvam_agent_events FROM service_role",
-    "69250ee05a7c2a63bba77a64 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261215090000'",
-    "453cc373bd0d88c7fb73cc10 DO $check$BEGIN IF NOT (NOT has_column_privilege('service_role', 'public.sarvam_agent_even",
-    "8c115160492b6b8b0e0cef74 SELECT json_build_object( 'rolled_back', '20261215090000', 'latest_migration', (SELECT max"
+    "704d1655258a32edef9ecb82 DO $guard$BEGIN IF (SELECT system_identifier::text FROM pg_control_system()) IS DISTINCT F",
+    "912547ca4d62fa16e67b916d DROP INDEX IF EXISTS public.idx_leads_transfer_pending",
+    "09f4bc0f9d2c3fc42d6e424a UPDATE public.leads SET transfer_outcome = 'attempted' WHERE transfer_outcome IN ('initiat",
+    "44507c5322ecded48c4dc354 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check, DROP CON",
+    "89e67a261418b0ac12e2c0e5 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check CHECK (transfer_outco",
+    "26296ba90dbf642ce65835b3 ALTER TABLE public.agent_configs DROP CONSTRAINT IF EXISTS agent_configs_transfer_verified",
+    "1c3c08f89593c8b4a66f49d2 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261216090000'",
+    "504bb58652812bd159dec2ee DO $check$BEGIN IF NOT (NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_s",
+    "b688fff0a5cd1fbe6cf6d0f0 SELECT json_build_object( 'rolled_back', '20261216090000', 'latest_migration', (SELECT max"
   ]
 }

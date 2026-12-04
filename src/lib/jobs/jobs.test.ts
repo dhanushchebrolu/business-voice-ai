@@ -200,6 +200,7 @@ describe("scheduled tick", () => {
         "sweep.provisioning_retry",
         "sweep.sarvam_reconcile",
         "sweep.call_outcome_reconcile",
+        "sweep.handoff_transfer_reconcile",
         "sweep.call_analysis",
         "sweep.call_variable_retention",
         "jobs.prune",
@@ -213,7 +214,7 @@ describe("scheduled tick", () => {
     const now = new Date("2026-11-11T10:00:30Z");
     const first = await runScheduledTick({ supabaseAdmin, store, handlers, now });
     const second = await runScheduledTick({ supabaseAdmin, store, handlers, now });
-    assert.equal(first.enqueued.length, 9);
+    assert.equal(first.enqueued.length, 10);
     assert.equal(second.enqueued.length, 0, "same bucket: nothing new");
     assert.deepEqual(ran.sort(), [
       "campaign.dispatch",
@@ -222,6 +223,7 @@ describe("scheduled tick", () => {
       "sweep.call_finalization",
       "sweep.call_outcome_reconcile",
       "sweep.call_variable_retention",
+      "sweep.handoff_transfer_reconcile",
       "sweep.provisioning_retry",
       "sweep.sarvam_campaign_stop",
       "sweep.sarvam_reconcile",
@@ -242,6 +244,7 @@ describe("handlers", () => {
       "sweep.call_finalization",
       "sweep.call_outcome_reconcile",
       "sweep.call_variable_retention",
+      "sweep.handoff_transfer_reconcile",
       "sweep.provisioning_retry",
       "sweep.sarvam_campaign_stop",
       "sweep.sarvam_reconcile",

@@ -857,6 +857,78 @@ export async function countAgentInteractions(
 }
 
 /**
+ * What Sarvam's call record says about how a call ended, for the human handoff's transfer result
+ * (handoff-transfer-reconcile.server.ts). Only these fields are kept: never the caller's number,
+ * the transcript or the agent variables.
+ */
+export interface SarvamInteractionEnd {
+  interactionId: string;
+  /** end_reason as Sarvam gives it, e.g. AGENT_ENDS, or CALL_TRANSFER for a transferred call. */
+  endReason: string | null;
+  /**
+   * Every top-level field whose name mentions a transfer, as "name=value" (Sarvam documents that
+   * the transferred leg's status is captured but not its field name), or null when there is none.
+   */
+  transferFields: string | null;
+  /** The value of the first of those fields that names a status, for the outcome mapping. */
+  transferStatus: string | null;
+}
+
+/** Pure: the handoff-relevant part of one interactions-report row. */
+export function interactionEndOf(raw: unknown): SarvamInteractionEnd | null {
+  const row = asPlainObject(raw);
+  if (!row || typeof row["interaction_id"] !== "string") return null;
+  const fields = Object.entries(row).filter(
+    ([k, v]) => /transfer/i.test(k) && v !== null && v !== "" && typeof v !== "object",
+  );
+  const status = fields.find(([k]) => /status|result|outcome/i.test(k)) ?? fields[0];
+  return {
+    interactionId: row["interaction_id"],
+    endReason:
+      typeof row["end_reason"] === "string" && row["end_reason"] ? row["end_reason"] : null,
+    transferFields: fields.length
+      ? fields
+          .map(([k, v]) => `${k}=${String(v)}`)
+          .join("; ")
+          .slice(0, 200)
+      : null,
+    transferStatus: status ? String(status[1]).slice(0, 100) : null,
+  };
+}
+
+/** A page of an agent's interactions in a time window (up to 100), as end records only. */
+export async function listInteractionEnds(
+  config: SarvamApiClientConfig,
+  appId: string,
+  since: Date,
+  until: Date,
+  offset = 0,
+): Promise<{ interactions: SarvamInteractionEnd[]; hasMore: boolean }> {
+  const query = new URLSearchParams({
+    start_datetime: since.toISOString(),
+    end_datetime: until.toISOString(),
+    limit: "100",
+    offset: String(offset),
+  });
+  const parsed = await sarvamRequest<unknown>(
+    config,
+    "GET",
+    `/api/analytics/v1/${encodeURIComponent(config.orgId)}/${encodeURIComponent(config.workspaceId)}/${encodeURIComponent(appId)}/interactions?${query.toString()}`,
+  );
+  const obj = asPlainObject(parsed) ?? {};
+  const items = Array.isArray(obj["items"]) ? obj["items"] : [];
+  const pagination = asPlainObject(obj["pagination"]);
+  const total = typeof obj["total"] === "number" ? obj["total"] : null;
+  return {
+    interactions: items.map(interactionEndOf).filter((x): x is SarvamInteractionEnd => x !== null),
+    hasMore:
+      pagination?.["more"] === true ||
+      (typeof obj["next_page_uri"] === "string" && obj["next_page_uri"] !== "") ||
+      (total !== null && offset + items.length < total && items.length > 0),
+  };
+}
+
+/**
  * One instant-outbound / campaign attempt as Sarvam's analytics reports it
  * (GET /api/analytics/v1/{org}/{ws}/{app_id}/attempts). Only outcome fields
  * are kept; user_contact (unmasked personal data) is never read out.
