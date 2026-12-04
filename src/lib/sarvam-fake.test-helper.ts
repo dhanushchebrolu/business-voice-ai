@@ -56,6 +56,20 @@ export function fakeSarvam() {
     }
     return out;
   };
+  /** Sarvam widens the switch tool's list to every language the agent speaks (read back 2026-12-04). */
+  const widenSwitch = (cfg: Record<string, unknown>) => {
+    const c = cfg as {
+      language_config?: { supported_languages?: string[] };
+      tool_runner_parameters?: {
+        parameters?: { change_output_language?: { allowed_languages?: string[] } };
+      };
+    };
+    const sw = c.tool_runner_parameters?.parameters?.change_output_language;
+    if (sw?.allowed_languages && c.language_config?.supported_languages)
+      for (const l of c.language_config.supported_languages)
+        if (!sw.allowed_languages.includes(l)) sw.allowed_languages.push(l);
+    return cfg;
+  };
   /** The master's committed language settings (master v2, read 2026-12-03): English + Hindi. */
   const masterConfig = {
     language_config: {
@@ -104,9 +118,8 @@ export function fakeSarvam() {
             app_id: `Cust-${++n}`,
             app_name: String(args["name"]),
             clonedFrom: { id: String(args["clone_from"]), version: Number(args["clone_version"]) },
-            config: merge(
-              copy(masterConfig),
-              copy((args["config"] as Record<string, unknown>) ?? {}),
+            config: widenSwitch(
+              merge(copy(masterConfig), copy((args["config"] as Record<string, unknown>) ?? {})),
             ),
             prompt: "MASTER &amp; PROMPT",
             tools: [],
@@ -118,7 +131,7 @@ export function fakeSarvam() {
         }
         const a = agent(args["agent_id"]);
         if (args["config"] && !(quirks.ignoreConfig > 0 && quirks.ignoreConfig-- > 0))
-          a.config = merge(a.config, copy(args["config"] as Record<string, unknown>));
+          a.config = widenSwitch(merge(a.config, copy(args["config"] as Record<string, unknown>)));
         const vars = ((
           args["config"] as { llm_config?: { agent_config?: { agent_variables?: unknown } } }
         )?.llm_config?.agent_config?.agent_variables ?? {}) as Record<

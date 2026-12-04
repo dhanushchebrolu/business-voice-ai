@@ -18,9 +18,11 @@ import { SARVAM_VOICE_CATALOG } from "./sarvam-voice-catalog.data.ts";
  * - Speech generation: every v4 agent voice in the workspace catalog lists all
  *   12 (sarvam-voice-catalog.data.ts). The public Bulbul API page lists 11 and
  *   omits Assamese; agents use the v4 voices, which list it.
- * - Mid-call switching: Sarvam's change_output_language tool takes 11 targets
- *   and omits Assamese (its tool spec, read again 2026-12-04). Automatic
- *   language identification (lid_supported_languages) accepts all 12.
+ * - Mid-call switching: Sarvam's change_output_language tool spec lists 11
+ *   targets and omits Assamese, so ClickAI sends 11. Sarvam nevertheless stores
+ *   the list widened to all of the agent's languages, Assamese included (read
+ *   back 2026-12-04); a switch into Assamese is untested. Automatic language
+ *   identification (lid_supported_languages) accepts all 12.
  *
  * Names are Sarvam's own spellings, which is what the agent config takes.
  */
@@ -350,11 +352,16 @@ export function voiceLanguageMismatches(
     out.push("llm_config.agent_config.supported_languages");
   if (c.llm_config?.agent_config?.enable_lid !== ac.enable_lid)
     out.push("llm_config.agent_config.enable_lid");
+  // Sarvam stores the switch list widened to the agent's languages (sent 11 without Assamese,
+  // read back 12 on 2026-12-04), so: everything sent, and nothing the agent does not speak.
+  const switchList =
+    c.tool_runner_parameters?.parameters?.change_output_language?.allowed_languages;
   if (
-    !sameSet(
-      c.tool_runner_parameters?.parameters?.change_output_language?.allowed_languages,
-      patch.tool_runner_parameters.parameters.change_output_language.allowed_languages,
-    )
+    !Array.isArray(switchList) ||
+    !patch.tool_runner_parameters.parameters.change_output_language.allowed_languages.every((w) =>
+      switchList.includes(w),
+    ) ||
+    !switchList.every((g) => lc.supported_languages.includes(g))
   )
     out.push("tool_runner_parameters.parameters.change_output_language.allowed_languages");
   if (c.text_to_speech_config?.internal_id !== patch.text_to_speech_config.internal_id)

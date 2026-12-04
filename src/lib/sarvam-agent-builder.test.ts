@@ -595,7 +595,8 @@ describe("multilingual provisioning (2026-12-04): every supported language, no a
     detection: true,
     llm: ALL,
     lid: true,
-    switchTargets: SWITCH,
+    // ClickAI sends SWITCH (no Assamese); Sarvam stores it widened to every language.
+    switchTargets: ALL,
   };
   const readConfig = async (s: ReturnType<typeof fakeSarvam>, version?: number) =>
     (
@@ -635,6 +636,16 @@ describe("multilingual provisioning (2026-12-04): every supported language, no a
     const { db, sarvam, build } = await setup({ noVoiceLanguage: true });
     await build();
     assert.deepEqual(languagesOf(await readConfig(sarvam)), expected, "draft after the clone");
+    const sent = sarvam.calls
+      .filter((c) => c.tool === "configure_agent")
+      .map(
+        (c) =>
+          (c.args["config"] as Partial<LangConfig> | undefined)?.tool_runner_parameters?.parameters
+            ?.change_output_language?.allowed_languages,
+      )
+      .filter(Boolean);
+    assert.ok(sent.length > 0);
+    for (const l of sent) assert.deepEqual([...l!].sort(), SWITCH, "ClickAI never sends Assamese");
     sarvam.selectInConsole(sarvam.agents[0]!.app_id, sarvam.secrets[0]!.id);
     const r = await build();
     assert.equal(r.outcome, "registered", JSON.stringify(r.steps));

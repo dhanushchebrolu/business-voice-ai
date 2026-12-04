@@ -326,6 +326,31 @@ describe("platform-wide language catalogue (2026-12-04)", () => {
     assert.equal(voiceLanguageMismatches(undefined, p).length, 8);
   });
 
+  test("voiceLanguageMismatches: the switch list Sarvam widens to every language still matches", () => {
+    const p = sarvamAgentConfigPatch(
+      validateVoiceLanguageSettings(defaultVoiceLanguageSettings("en-IN")),
+    );
+    const SWITCH = "tool_runner_parameters.parameters.change_output_language.allowed_languages";
+    const withSwitch = (list: string[]) => {
+      const c = JSON.parse(JSON.stringify(p));
+      c.tool_runner_parameters.parameters.change_output_language.allowed_languages = list;
+      return c;
+    };
+    // Read back from Sarvam 2026-12-04: 11 sent, 12 stored (Assamese added).
+    assert.deepEqual(voiceLanguageMismatches(withSwitch([...ALL]), p), []);
+    assert.deepEqual(
+      voiceLanguageMismatches(withSwitch(ALL.filter((l) => l !== "Tamil")), p),
+      [SWITCH],
+      "a language that was sent is missing",
+    );
+    assert.deepEqual(
+      voiceLanguageMismatches(withSwitch([...ALL, "Konkani"]), p),
+      [SWITCH],
+      "a language the agent does not speak",
+    );
+    assert.deepEqual(voiceLanguageMismatches(withSwitch(null as never), p), [SWITCH]);
+  });
+
   test("remediation keeps the customer's voice, main language and switching; only languages are added", () => {
     const saved = {
       default_language: "Telugu",
