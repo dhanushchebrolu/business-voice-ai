@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   agentRef,
   HANDOFF_ATTEMPT_VARIABLE,
+  HANDOFF_NO_DESTINATION,
   HANDOFF_TRANSFER_VARIABLE,
   SAVE_ENQUIRY_TEMPLATE,
 } from "./sarvam-agent-tools-spec.ts";
@@ -1531,7 +1532,9 @@ export async function handleSarvamAgentRequest(
           consent,
           transfer: decision.transfer,
           transfer_outcome: decision.outcome,
-          ...(transferNumber ? { transfer_number: transferNumber } : {}),
+          // Always present: only a request that may start a transfer gets the number; every other
+          // reply overwrites the variable, so an earlier attempt's number is never left to dial.
+          transfer_number: transferNumber ?? HANDOFF_NO_DESTINATION,
           ...extra,
         });
       if (testCall) {

@@ -53,6 +53,15 @@ export const CALL_TRANSFER_CONFIG = {
   },
 } as const;
 
+/**
+ * What every save_enquiry reply that does not start a transfer writes into
+ * HANDOFF_TRANSFER_VARIABLE, so a team number saved by an earlier attempt on the call cannot be
+ * dialled again. Not empty: Sarvam documents no clearing by "" or by an omitted field, only that
+ * a reply field is saved into the variable, which is how the number gets there. No digits and no
+ * "sip:" scheme, so it is never an E.164 or SIP destination: a transfer to it can only fail.
+ */
+export const HANDOFF_NO_DESTINATION = "none";
+
 /** The agent variable it needs, created on the customer's agent when the master lacks it. */
 export const HANDOFF_VARIABLE_DEFINITION = {
   name: HANDOFF_TRANSFER_VARIABLE,

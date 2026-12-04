@@ -14,6 +14,7 @@ import type { ToolExecutionContext } from "./ai-tools.server.ts";
 import { normalizeCustomerPhone } from "./phone-number.ts";
 import { reconcileHandoffTransfers } from "./handoff-transfer-reconcile.server.ts";
 import { handoffSummary } from "./handoff-summary.ts";
+import { HANDOFF_NO_DESTINATION } from "./sarvam-agent-tools-spec.ts";
 
 /**
  * Multi-tenant tests of the Sarvam agent API with Sarvam-shaped HTTP
@@ -2234,6 +2235,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
         consent: "accepted",
         transfer: "none",
         transfer_outcome: "not_attempted",
+        transfer_number: HANDOFF_NO_DESTINATION,
         transfer_attempt: "0",
       });
       assert.equal(broken.seen.reads, 1);
@@ -2267,7 +2269,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     const off = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
     assert.equal(off.body["saved"], true);
     assert.equal(off.body["transfer"], "none");
-    assert.equal(off.body["transfer_number"], undefined);
+    assert.equal(off.body["transfer_number"], HANDOFF_NO_DESTINATION);
     // On and verified, but marking the saved lead as attempted fails: no transfer is started.
     transferOn(ORG_ABC, ABC_TEAM);
     const orig = db.from;
@@ -2293,7 +2295,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     db.from = orig;
     assert.equal(abc.body["saved"], true);
     assert.equal(abc.body["transfer"], "none");
-    assert.equal(abc.body["transfer_number"], undefined);
+    assert.equal(abc.body["transfer_number"], HANDOFF_NO_DESTINATION);
     const row = leads().find((l) => l["organization_id"] === ORG_ABC)!;
     assert.equal(row["enquiry_question"], "Do you deliver at home?");
     assert.equal(row["transfer_outcome"], "not_attempted");
@@ -2331,19 +2333,37 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
    * is saved back into it. `replay` re-sends an earlier request exactly as it was: a delayed
    * duplicate, whose reply the agent never acts on.
    */
-  const liveCall = (org = ORG_SMILE) => {
+  const liveCall = (org = ORG_SMILE, interactionId = "20261204/h-1") => {
     let attempt = "0";
+    const id = { interaction_id: interactionId };
+    // handoff_transfer_number as save_to_variables leaves it: only a field the reply carries is
+    // saved (an omitted one is assumed to leave the variable as it was: the worst case).
+    let destination = "";
+    const keep = (body: Record<string, unknown>) => {
+      if (typeof body["transfer_attempt"] === "string") attempt = body["transfer_attempt"];
+      if (typeof body["transfer_number"] === "string") destination = body["transfer_number"];
+    };
     const send = async (b: Record<string, unknown>) => {
       const r = await call("tools/save_enquiry", tokens[org]!, b);
-      if (typeof r.body["transfer_attempt"] === "string") attempt = r.body["transfer_attempt"];
+      keep(r.body);
       return { ...r, sent: b };
     };
     return {
       ask: (over: Record<string, unknown> = {}) =>
-        send(enquiry({ transfer_attempt: attempt, ...over })),
+        send(enquiry({ ...id, transfer_attempt: attempt, ...over })),
       fail: () =>
-        send(enquiry({ question: "", transfer_status: "failed", transfer_attempt: attempt })),
+        send(
+          enquiry({ ...id, question: "", transfer_status: "failed", transfer_attempt: attempt }),
+        ),
       replay: (b: Record<string, unknown>) => call("tools/save_enquiry", tokens[org]!, b),
+      /** A replayed request whose reply the agent does act on (Sarvam keeps the later reply). */
+      replayKept: async (b: Record<string, unknown>) => {
+        const r = await call("tools/save_enquiry", tokens[org]!, b);
+        keep(r.body);
+        return r;
+      },
+      /** What call_transfer would dial now. */
+      destination: () => destination,
     };
   };
   const lead = () => leads()[0]!;
@@ -2445,7 +2465,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     // While the first transfer is under way.
     const during = await c.replay(first.sent);
     assert.equal(during.body["transfer"], "none");
-    assert.equal(during.body["transfer_number"], undefined);
+    assert.equal(during.body["transfer_number"], HANDOFF_NO_DESTINATION);
     assert.equal(lastEvent()["transfer_refused"], "stale_attempt");
     assert.equal(lead()["transfer_attempts"], 1);
     // After it failed: the duplicate still carries the old count.
@@ -2473,6 +2493,64 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     await c.ask({ consent: "declined" });
     assert.equal(lead()["transfer_outcome"], "attempted");
     assert.equal(lead()["transfer_attempts"], 2);
+  });
+
+  test("an earlier attempt's team number never survives a reply that starts no transfer", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    // Each case: a transfer started on its own call (the number is in the variable), then a
+    // request that must not transfer. Its reply has to overwrite the number by itself.
+    const cases: [
+      string,
+      (c: ReturnType<typeof liveCall>, start: { sent: Row }) => Promise<unknown>,
+    ][] = [
+      ["a repeat while the transfer is under way", (c) => c.ask()],
+      ["a delayed duplicate whose reply is kept", (c, s) => c.replayKept(s.sent)],
+      ["the failure report", (c) => c.fail()],
+      ["a later decline", (c) => c.ask({ consent: "declined" })],
+      ["a forged count", (c) => c.ask({ transfer_attempt: "7" })],
+      [
+        "a declined repeat that is also stale",
+        (c, s) => c.replayKept({ ...s.sent, consent: "declined" }),
+      ],
+    ];
+    for (const [i, [name, refuse]] of cases.entries()) {
+      const c = liveCall(ORG_SMILE, `20261204/m-a-${i}`);
+      const start = await c.ask();
+      assert.equal(start.body["transfer"], "start", name);
+      assert.equal(c.destination(), SMILE_TEAM, name);
+      await refuse(c, start);
+      assert.equal(c.destination(), HANDOFF_NO_DESTINATION, name);
+    }
+    // After a failure: a duplicate of the failed attempt, then the switch turned off, still clear it.
+    const c = liveCall(ORG_SMILE, "20261204/m-a-off");
+    const start = await c.ask();
+    await c.fail();
+    await c.replayKept(start.sent);
+    assert.equal(c.destination(), HANDOFF_NO_DESTINATION, "stale duplicate after the failure");
+    const agent = db.tables["agent_configs"]!.find((x) => x["organization_id"] === ORG_SMILE)!;
+    agent["capabilities"] = { ...(agent["capabilities"] as object), transfer_to_human: false };
+    const off = await c.ask();
+    assert.equal(off.body["transfer"], "none");
+    assert.equal(c.destination(), HANDOFF_NO_DESTINATION, "switch turned off before the retry");
+  });
+
+  test("a legitimate retry still gets the verified number back", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const c = liveCall();
+    await c.ask();
+    await c.fail();
+    assert.equal(c.destination(), HANDOFF_NO_DESTINATION);
+    const retry = await c.ask();
+    assert.equal(retry.body["transfer"], "start");
+    assert.equal(c.destination(), SMILE_TEAM, "only the request allowed to start a transfer");
+    assert.equal(lead()["transfer_attempts"], 2);
+  });
+
+  test("the no-destination value can never be dialled", () => {
+    assert.ok(HANDOFF_NO_DESTINATION.length > 0, "not empty: emptiness is not shown to clear");
+    assert.doesNotMatch(HANDOFF_NO_DESTINATION, /\d/);
+    assert.doesNotMatch(HANDOFF_NO_DESTINATION, /^sips?:/i);
+    assert.equal(normalizeCustomerPhone(HANDOFF_NO_DESTINATION, "IN"), null);
   });
 
   test("a delayed failure report never marks a later attempt failed", async () => {
@@ -2633,7 +2711,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     const raced = await c.ask();
     db.from = orig;
     assert.equal(raced.body["transfer"], "none", "this request does not transfer");
-    assert.equal(raced.body["transfer_number"], undefined);
+    assert.equal(raced.body["transfer_number"], HANDOFF_NO_DESTINATION);
     assert.equal(lead()["transfer_outcome"], "failed", "never overwritten by the loser");
     assert.equal(lead()["enquiry_question"], "Do you deliver at home?");
   });
@@ -2656,7 +2734,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
       assert.equal(r.body["saved"], true);
       assert.equal(r.body["transfer"], "none");
       assert.equal(r.body["transfer_outcome"], "not_attempted");
-      assert.equal(r.body["transfer_number"], undefined);
+      assert.equal(r.body["transfer_number"], HANDOFF_NO_DESTINATION);
     }
     assert.ok(leads().every((l) => l["transfer_outcome"] === "not_attempted"));
   });
@@ -2732,6 +2810,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     );
     assert.equal(lost.body["saved"], false);
     assert.deepEqual(lost.body["error"], { code: "ENQUIRY_NOT_SAVED" });
+    assert.equal(lost.body["transfer_number"], HANDOFF_NO_DESTINATION, "never a number unsaved");
     db.from = from;
     const audit = (db.tables["sarvam_agent_events"] ?? []).filter((e) => e["kind"] === "handoff");
     assert.deepEqual(
@@ -2748,7 +2827,11 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
       tokens[ORG_ABC]!,
       enquiry({ question: "ABC question", transfer_status: "failed" }),
     );
-    assert.equal(abc.body["transfer_number"], undefined, "never another tenant's team number");
+    assert.equal(
+      abc.body["transfer_number"],
+      HANDOFF_NO_DESTINATION,
+      "never another tenant's team number",
+    );
     const smile = leads().find((l) => l["organization_id"] === ORG_SMILE)!;
     assert.equal(smile["enquiry_question"], "Do you deliver at home?");
     assert.equal(smile["transfer_outcome"], "attempted");
@@ -2781,7 +2864,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     assert.equal(real.body["saved"], true);
     assert.equal(real.body["transfer"], "none");
     assert.equal(real.body["transfer_outcome"], "not_attempted");
-    assert.equal(real.body["transfer_number"], undefined);
+    assert.equal(real.body["transfer_number"], HANDOFF_NO_DESTINATION);
     assert.equal(leads()[0]!["transfer_outcome"], "not_attempted");
     // The owner calls from a registered test number to verify it: that call is transferred.
     testCallerOn(ORG_SMILE, "+917900690030");

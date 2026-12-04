@@ -152,6 +152,12 @@ Plus an index for the follow-up list.
    Otherwise the caller hears the saved-enquiry line. Events store a sha-256 of the destination,
    never the number.
 
+   Every other reply (declined, refused, stale, duplicate, failure report, not saved) sets
+   `transfer_number` to `none` (`HANDOFF_NO_DESTINATION`), so a number an earlier attempt saved
+   into `handoff_transfer_number` is overwritten and cannot be dialled again. Not `""` and not an
+   omitted field: Sarvam documents neither as clearing a variable. `none` has no digits and no
+   `sip:` scheme, so it is neither of the destination formats Sarvam accepts (E.164, SIP).
+
 3. **Verification (owner, dashboard "Human handoff" card):**
    - Only a workspace **owner or admin** can change the switch or the number, or verify it
      (`handoff-settings.server.ts`, `HANDOFF_MANAGER_ROLES`). Other members see the card read-only.
@@ -182,6 +188,16 @@ Plus an index for the follow-up list.
 - **Verification relies on the owner's word for "answered"**, plus Sarvam's CALL_TRANSFER record.
   No SMS or OTP channel exists in ClickAI.
 - **India only in practice (Vobiz numbers):** other countries are accepted as E.164 but untested.
+- **Clearing the transfer variable is unverified on a live call.** Sarvam documents that a reply
+  field is saved into the variable, not what an empty or missing one does, nor what
+  `call_transfer` does with a destination that is not a number. So no reply relies on clearing
+  with `""`: each non-start reply writes `none`. If the model calls `call_transfer` against the
+  reply, the transfer goes to `none` and can only fail. If the agent is still on the call, it
+  reports the failure. The enquiry is already saved either way. Until a supervised test call shows it, what the caller hears when
+  Sarvam refuses that destination (an error, the agent back, or a dropped call) is unknown.
+- **Two replies for one call at once:** if Sarvam acts on both replies of a duplicate pair and
+  keeps the refused one last, the started transfer dials `none` and fails; the caller can ask
+  again and the retry is counted. Fail closed: never a second transfer, sometimes none.
 
 ## Rollout
 
