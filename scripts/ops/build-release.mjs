@@ -117,10 +117,29 @@ export function buildProblems(root, sha) {
   return problems;
 }
 
+/**
+ * The public Supabase values Vite bakes into the bundles. A value read from a secret binding
+ * that has no readable value arrives as the text "undefined" (2026-12-04: that shipped and broke
+ * every sign-in), so those are refused as well as empty ones.
+ */
+export function buildEnvProblems(env) {
+  const problems = [];
+  for (const name of ["VITE_SUPABASE_URL", "VITE_SUPABASE_PUBLISHABLE_KEY"]) {
+    const v = (env[name] ?? "").trim();
+    if (!v || v === "undefined" || v === "null") problems.push(`${name} is not set`);
+  }
+  const url = (env.VITE_SUPABASE_URL ?? "").trim();
+  if (url && !/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url))
+    problems.push("VITE_SUPABASE_URL is not a Supabase project URL");
+  return problems;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.env.CLICKAI_DEPLOY_TARGET)
       throw new Error("unset CLICKAI_DEPLOY_TARGET: a release is built for production only");
+    const envProblems = buildEnvProblems(process.env);
+    if (envProblems.length) throw new Error(envProblems.join("; "));
     const commit = buildRelease(".", () => {
       const r = spawnSync(process.execPath, ["node_modules/vite/bin/vite.js", "build"], {
         stdio: "inherit",

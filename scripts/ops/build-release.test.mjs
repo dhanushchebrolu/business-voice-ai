@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { BUILD_INFO, buildProblems, buildRelease } from "./build-release.mjs";
+import { BUILD_INFO, buildEnvProblems, buildProblems, buildRelease } from "./build-release.mjs";
 
 let root;
 const git = (...args) => {
@@ -157,5 +157,29 @@ describe("building", () => {
       /build failed/,
     );
     refused(git("rev-parse", "HEAD"), /no record of its commit/);
+  });
+});
+
+describe("build-time public values", () => {
+  test('refuses missing, empty and "undefined" Supabase values; accepts real ones', () => {
+    const good = {
+      VITE_SUPABASE_URL: "https://abcdefghijklmnop.supabase.co",
+      VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x",
+    };
+    assert.deepEqual(buildEnvProblems(good), []);
+    // What a secret binding read from `wrangler versions view` turns into (shipped 2026-12-04).
+    assert.deepEqual(buildEnvProblems({ ...good, VITE_SUPABASE_PUBLISHABLE_KEY: "undefined" }), [
+      "VITE_SUPABASE_PUBLISHABLE_KEY is not set",
+    ]);
+    assert.deepEqual(buildEnvProblems({ ...good, VITE_SUPABASE_PUBLISHABLE_KEY: " " }), [
+      "VITE_SUPABASE_PUBLISHABLE_KEY is not set",
+    ]);
+    assert.deepEqual(buildEnvProblems({}), [
+      "VITE_SUPABASE_URL is not set",
+      "VITE_SUPABASE_PUBLISHABLE_KEY is not set",
+    ]);
+    assert.deepEqual(buildEnvProblems({ ...good, VITE_SUPABASE_URL: "https://example.com" }), [
+      "VITE_SUPABASE_URL is not a Supabase project URL",
+    ]);
   });
 });
