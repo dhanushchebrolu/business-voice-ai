@@ -674,7 +674,7 @@
     "src/lib/sarvam-agent-authoring-status.ts": "afc37b9b5e0b6e759ed9d0fbcd340ef7a493377511e9b1e6ad011ca7329f5776",
     "src/lib/sarvam-agent-builder.functions.ts": "36b5787a33b31669fba64e8782a57887b2517c35cbab9f4f1bbc86a5443353b9",
     "src/lib/sarvam-agent-builder.server.ts": "85c2ef77fe3976e5e41a5cdd3af638e0d3e8ff0dd80624874c18767572bc0d58",
-    "src/lib/sarvam-agent-builder.test.ts": "b3363896eeb8bdddfc73451edec58569633c8c7a3a1b3ec34f090a1cf18fec0d",
+    "src/lib/sarvam-agent-builder.test.ts": "87604b43c505422c86a34d2ca780e9549ad162c5b72f97333dee93f1d6912c54",
     "src/lib/sarvam-agent-language.test.ts": "e2c553fe6b8087d442a35946ae7c7a6804fb8debf8932921b769cae7c4fea670",
     "src/lib/sarvam-agent-prompt.test.ts": "4ba4b051081975feb50c38ad5181f277c558d6ec095e5936bc092d1c2db6227c",
     "src/lib/sarvam-agent-prompt.ts": "99ce59d35d421dcdb11e66acb8ec8b7ccb12d73d8bd40e815fd6c9a3bf18336e",
