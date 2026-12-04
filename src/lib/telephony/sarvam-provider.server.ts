@@ -27,6 +27,8 @@ import {
   listDeployments as apiListDeployments,
   countAgentInteractions as apiCountAgentInteractions,
   listAttempts as apiListAttempts,
+  listInteractionEnds as apiListInteractionEnds,
+  type SarvamInteractionEnd,
   getRecording as apiGetRecording,
   type SarvamAttemptSummary,
   type SarvamDeploymentSummary,
@@ -580,6 +582,34 @@ export class SarvamTelephonyAdapter implements TelephonyProviderAdapter {
     for (let page = 0; page < maxPages; page++) {
       const { attempts, hasMore } = await apiListAttempts(config, appId, since, until, page * 1000);
       const hit = attempts.find((a) => a.attemptId === attemptId);
+      if (hit) return hit;
+      if (!hasMore) return null;
+    }
+    return null;
+  }
+
+  /**
+   * Read-only: how one interaction ended (end_reason and any transfer fields, no caller data),
+   * found among the agent's interactions in the window; pages capped like findAttempt.
+   */
+  async findInteractionEnd(
+    appId: string,
+    interactionId: string,
+    since: Date,
+    until: Date,
+    maxPages = 5,
+  ): Promise<SarvamInteractionEnd | null> {
+    // The same key countAgentInteractions reads analytics with.
+    const config = this.managementApiConfig("outbound");
+    for (let page = 0; page < maxPages; page++) {
+      const { interactions, hasMore } = await apiListInteractionEnds(
+        config,
+        appId,
+        since,
+        until,
+        page * 100,
+      );
+      const hit = interactions.find((i) => i.interactionId === interactionId);
       if (hit) return hit;
       if (!hasMore) return null;
     }

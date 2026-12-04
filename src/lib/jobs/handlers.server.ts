@@ -23,6 +23,8 @@ import { staleWebhookClaims, WEBHOOK_MAX_ATTEMPTS } from "../telephony/webhook-c
  *   sweep.call_outcome_reconcile  record end-of-call outcomes Sarvam's on-end
  *                           tool never delivered, from the stored call-end
  *                           webhook (idempotent; see call-outcome-reconciliation)
+ *   sweep.handoff_transfer_reconcile  record what Sarvam's call record says about a human
+ *                           handoff's transfer (idempotent; see handoff-transfer-reconcile)
  *   sweep.call_analysis     analyse finished outbound calls (transcript and ClickAI's own
  *                           records) into the stored analysis campaign reports read
  *                           (idempotent, bounded retries; see call-analysis.server)
@@ -67,6 +69,8 @@ export interface HandlerDeps {
   expireVariables?: (now: Date) => Promise<Record<string, unknown>>;
   /** End-of-call outcome recovery; defaults to reconcileCallOutcomes. */
   reconcileOutcomes?: (now: Date) => Promise<Record<string, unknown>>;
+  /** Human handoff transfer results; defaults to reconcileHandoffTransfers with Sarvam's analytics. */
+  reconcileTransfers?: (now: Date) => Promise<Record<string, unknown>>;
   /** Analysis of finished outbound calls for campaign reports; defaults to sweepCallAnalyses. */
   analyzeCalls?: (now: Date) => Promise<Record<string, unknown>>;
   /** Campaign dispatcher; defaults to dispatchDueCampaigns. */
@@ -244,6 +248,29 @@ export function buildJobHandlers(deps: HandlerDeps): Record<string, JobHandler> 
             string,
             unknown
           >;
+        });
+      return reconcile(now());
+    },
+
+    "sweep.handoff_transfer_reconcile": async () => {
+      const reconcile =
+        deps.reconcileTransfers ??
+        (async (at: Date) => {
+          const { reconcileHandoffTransfers } =
+            await import("../handoff-transfer-reconcile.server.ts");
+          const { getTelephonyAdapter } = await import("@/lib/telephony.server");
+          const { SarvamTelephonyAdapter } = await import("@/lib/telephony/sarvam-provider.server");
+          const adapter = getTelephonyAdapter("sarvam");
+          if (!adapter || !(adapter instanceof SarvamTelephonyAdapter))
+            throw new Error("Sarvam is not configured on this server.");
+          return (await reconcileHandoffTransfers(
+            supabaseAdmin,
+            {
+              findInteractionEnd: (appId, interactionId, since, until) =>
+                adapter.findInteractionEnd(appId, interactionId, since, until),
+            },
+            at,
+          )) as unknown as Record<string, unknown>;
         });
       return reconcile(now());
     },

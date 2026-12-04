@@ -351,11 +351,13 @@ function ProvisioningDetail() {
                 {configJson}
               </pre>
             </div>
-            {data.config.callTransferNumber ? (
+            {data.config.callTransfer ? (
               <div className="flex items-center gap-2">
-                <span>Call transfer number</span>
-                <code className="text-xs">{data.config.callTransferNumber}</code>
-                <CopyButton value={data.config.callTransferNumber} label="transfer number" />
+                <span>Human transfer</span>
+                <span className="text-xs text-muted-foreground">
+                  on, to the team number set per call (
+                  {data.config.callTransferNumber ?? "no valid number saved yet"})
+                </span>
               </div>
             ) : null}
             <div data-testid="voice-language-config">
@@ -426,8 +428,11 @@ function ProvisioningDetail() {
             Store this customer's integration credential as the Sarvam secret used by the ClickAI
             tools.
           </li>
-          {data.config?.callTransferNumber ? (
-            <li>Set call transfer to {data.config.callTransferNumber}.</li>
+          {data.config?.callTransfer ? (
+            <li>
+              Set call transfer to the agent variable handoff_transfer_number (blind, dynamic);
+              never to a fixed number.
+            </li>
           ) : null}
           <li>
             {data.config?.voiceLanguage

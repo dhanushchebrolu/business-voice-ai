@@ -13,10 +13,11 @@ import type { ToolExecutionContext } from "./ai-tools.server.ts";
 import { zonedWallTimeToUtc } from "./calendar/timezone.ts";
 import { normalizeCustomerPhone } from "./phone-number.ts";
 import {
+  destinationSha,
   handoffDecision,
   parseConsent,
   saveHandoffEnquiry,
-  transferNumberFor,
+  transferDestinationFor,
 } from "./handoff-enquiry.server.ts";
 import { UNRESOLVED_SARVAM_STATUSES } from "./sarvam-call-review.ts";
 import {
@@ -1482,16 +1483,28 @@ export async function handleSarvamAgentRequest(
         );
       const raw = str(body, "caller_number", 200) ?? "";
       const phone = sarvamCallerPhone(raw);
-      const transferNumber =
+      const testCall = isTestCaller(raw, phone, auth.testCallerNumbers);
+      const destination =
         consent === "accepted" && !transferFailed
-          ? await transferNumberFor(deps.supabaseAdmin, auth)
-          : null;
+          ? await transferDestinationFor(deps.supabaseAdmin, auth)
+          : { number: null, verified: false };
       const decision = handoffDecision({
         consent,
         transferFailed,
         transferReady: str(body, "transfer_ready", 10) === "true",
-        transferNumber,
+        destination,
+        testCall,
       });
+      const transferNumber = decision.transfer === "start" ? destination.number : null;
+      // Which destination a transfer went to, without the number: a test transfer to an
+      // unverified number is what verifies it (handoff-settings.functions.ts).
+      const transferEvidence = transferNumber
+        ? {
+            transfer: "start",
+            destination_sha: await destinationSha(transferNumber),
+            destination_verified: destination.verified,
+          }
+        : {};
       const reply = (saved: boolean, extra: Record<string, unknown> = {}) =>
         json({
           ok: true,
@@ -1499,14 +1512,15 @@ export async function handleSarvamAgentRequest(
           consent,
           transfer: decision.transfer,
           transfer_outcome: decision.outcome,
-          ...(decision.transfer === "start" ? { transfer_number: transferNumber } : {}),
+          ...(transferNumber ? { transfer_number: transferNumber } : {}),
           ...extra,
         });
-      if (isTestCaller(raw, phone, auth.testCallerNumbers)) {
+      if (testCall) {
         await audit(deps, auth, "handoff", "ok", interactionId, {
           test_call: true,
           consent,
           transfer_outcome: decision.outcome,
+          ...transferEvidence,
         });
         return reply(true, { test_call: true });
       }
@@ -1529,6 +1543,7 @@ export async function handleSarvamAgentRequest(
         lead_id: saved ? leadId : null,
         consent,
         transfer_outcome: decision.outcome,
+        ...transferEvidence,
         ...(saved ? {} : { error_code: "ENQUIRY_NOT_SAVED" }),
       });
       return reply(saved, saved ? {} : { error: { code: "ENQUIRY_NOT_SAVED" } });

@@ -512,6 +512,37 @@ GATES[20261215090000] = {
   newColumns: {},
 };
 
+// Human handoff transfer destination and result (docs/handoff-enquiries.md). Additive: the old
+// Worker never reads these columns and the widened outcome list is a superset, so it is applied
+// before the new Worker serves (which reads and writes them).
+const TRANSFER_AGENT_COLS = [
+  "transfer_verified_number",
+  "transfer_verified_at",
+  "transfer_verification_interaction_id",
+];
+const TRANSFER_LEAD_COLS = ["transfer_end_reason", "transfer_leg_status", "transfer_checked_at"];
+const agentCol = (c) =>
+  `EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'agent_configs' AND column_name = '${c}')`;
+GATES[20261216090000] = {
+  name: "handoff_transfer_destination",
+  previous: "20261215090000",
+  rollback: "docs/production-rollback-20261216090000-handoff-transfer-destination.sql",
+  extraTables: [...SETUP_TABLES, "agent_configs", "leads"],
+  outboundPrecondition: false,
+  approval: true,
+  approvalNote: " BEFORE THE NEW WORKER SERVES TRAFFIC",
+  absent: `${noCols("agent_configs", TRANSFER_AGENT_COLS)}
+     AND ${noCols("leads", TRANSFER_LEAD_COLS)}`,
+  present: `${TRANSFER_AGENT_COLS.map(agentCol).join("\n     AND ")}
+     AND ${TRANSFER_LEAD_COLS.map(leadsCol).join("\n     AND ")}
+     AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_configs_transfer_verified_check' AND conrelid = 'public.agent_configs'::regclass)
+     AND ${leadsCheck("leads_transfer_evidence_check")}
+     AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'leads_transfer_outcome_check' AND conrelid = 'public.leads'::regclass)) LIKE '%not_transferred%'
+     AND to_regclass('public.idx_leads_transfer_pending') IS NOT NULL
+     AND NOT has_table_privilege('authenticated', 'public.agent_configs', 'UPDATE')`,
+  newColumns: { agent_configs: TRANSFER_AGENT_COLS, leads: TRANSFER_LEAD_COLS },
+};
+
 const VERSION = process.argv[2];
 const gate = GATES[VERSION];
 if (!gate) throw new Error(`no gate described for ${VERSION}`);

@@ -121,19 +121,28 @@ describe("universal agent configuration", () => {
     assert.ok(buildUniversalAgentConfig(snapshot({})).tools.disable.includes("request_callback"));
   });
 
-  test("call transfer needs a valid number, which is normalized to E.164", () => {
+  test("call transfer is a switch: the number is per call, never part of the agent", () => {
     const ok = buildUniversalAgentConfig(
       snapshot({ caps: { transfer_to_human: true }, transfer: "7900690030" }),
     );
-    assert.equal(ok.callTransferNumber, "+917900690030");
+    assert.equal(ok.callTransfer, true);
+    assert.equal(ok.callTransferNumber, "+917900690030", "shown normalized to E.164");
     assert.ok(ok.tools.enable.includes("call_transfer"));
-    const missing = buildUniversalAgentConfig(snapshot({ caps: { transfer_to_human: true } }));
-    assert.match(
-      missing.blockers.join(" "),
-      /Human call transfer is on but needs a valid transfer phone number/,
+    // No number yet: still built with the transfer, never a blocker; ClickAI just gives no number.
+    const noNumber = buildUniversalAgentConfig(snapshot({ caps: { transfer_to_human: true } }));
+    assert.equal(noNumber.callTransfer, true);
+    assert.equal(noNumber.callTransferNumber, null);
+    assert.deepEqual(noNumber.blockers, []);
+    // Changing the number does not make the agent out of date: no rebuild.
+    const other = buildUniversalAgentConfig(
+      snapshot({ caps: { transfer_to_human: true }, transfer: "+919811111111" }),
     );
+    assert.equal(other.fingerprint, ok.fingerprint);
+    assert.equal(noNumber.fingerprint, ok.fingerprint);
     const off = buildUniversalAgentConfig(snapshot({ transfer: "7900690030" }));
-    assert.equal(off.callTransferNumber, null, "a stored number alone does not switch transfer on");
+    assert.equal(off.callTransfer, false, "a stored number alone does not switch transfer on");
+    assert.equal(off.callTransferNumber, null);
+    assert.notEqual(off.fingerprint, ok.fingerprint, "switching transfer on or off does");
   });
 
   test("missing capability data blocks activation with plain-language reasons", () => {

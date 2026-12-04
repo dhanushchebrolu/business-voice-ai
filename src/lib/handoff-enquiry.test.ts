@@ -90,13 +90,27 @@ describe("what the agent says comes from ClickAI's reply", () => {
         consent: "accepted",
         transferFailed: false,
         transferReady: true,
-        transferNumber: "+919811111111",
+        destination: { number: "+919811111111", verified: true },
+        testCall: false,
         ...o,
       });
     assert.deepEqual(d({}), { transfer: "start", outcome: "attempted" });
+    // An unverified number: only a test caller is transferred (that is how it gets verified).
+    const unverified = { number: "+919811111111", verified: false };
+    assert.deepEqual(d({ destination: unverified }), {
+      transfer: "none",
+      outcome: "not_attempted",
+    });
+    assert.deepEqual(d({ destination: unverified, testCall: true }), {
+      transfer: "start",
+      outcome: "attempted",
+    });
     assert.deepEqual(d({ consent: "declined" }), { transfer: "none", outcome: "not_attempted" });
     assert.deepEqual(d({ transferFailed: true }), { transfer: "none", outcome: "failed" });
-    assert.deepEqual(d({ transferNumber: null }), { transfer: "none", outcome: "not_attempted" });
+    assert.deepEqual(d({ destination: { number: null, verified: false }, testCall: true }), {
+      transfer: "none",
+      outcome: "not_attempted",
+    });
     assert.deepEqual(d({ transferReady: false }), { transfer: "none", outcome: "not_attempted" });
     assert.equal(parseConsent("YES"), "accepted");
     assert.equal(parseConsent("declined"), "declined");
@@ -115,7 +129,7 @@ describe("what the agent says comes from ClickAI's reply", () => {
         handoff_consent: "accepted",
         transfer_outcome: "attempted",
       }),
-      "Asked for the team · transfer started, result not reported · follow up",
+      "Asked for the team · transfer started, waiting for the call record · follow up",
     );
     assert.match(
       handoffSummary({ handoff_at: "x", handoff_consent: "accepted", transfer_outcome: "failed" })!,

@@ -11,7 +11,9 @@ export function handoffSummary(lead: {
   if (lead.handoff_consent === "declined") return "Unanswered question · follow up";
   const outcome: Record<string, string> = {
     connected: "connected to the team",
-    attempted: "transfer started, result not reported",
+    attempted: "transfer started, waiting for the call record",
+    initiated: "transferred, answer not reported",
+    not_transferred: "transfer did not happen",
     unanswered: "transfer not answered",
     busy: "team line busy",
     failed: "transfer failed",

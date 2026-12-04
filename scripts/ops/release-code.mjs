@@ -84,7 +84,7 @@ export const DEFINITIONS = [
   [CAMPAIGNS, "ENDED_CAMPAIGN_STATUSES", "f5c329db7e423a48856dab52"],
   [CAMPAIGNS, "STOPPED_CAMPAIGN_STATUSES", "a523051f4dfcefa47c5a1a05"],
   [HANDLERS, "sweep.sarvam_campaign_stop", "4a9b7fff30f2e3d222f57662"],
-  [`${LIB}/jobs/scheduler.server.ts`, "periodicJobs", "00ddeeeadf5be45d210629f4"],
+  [`${LIB}/jobs/scheduler.server.ts`, "periodicJobs", "9df65369f93cb47e85cee336"],
   [REMAP, "blockedFor", "1f70ba525364142836293de7"],
   [REMAP, "guarded", "b679eb67150ddc8a1670d39f"],
   // A protected live customer (Smile Dental) is made quieter, never changed.

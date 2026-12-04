@@ -9,7 +9,10 @@
  *
  * Honest outcomes only: ClickAI never records "connected", "unanswered" or "busy" from what the
  * model says. A transfer handed to the platform is "attempted"; one the platform reported back as
- * failed (the agent is still on the call and says so) is "failed".
+ * failed (the agent is still on the call and says so) is "failed". After the call, Sarvam's own
+ * call record moves "attempted" on (handoff-transfer-reconcile.server.ts): "initiated" when it
+ * transferred the call, "not_transferred" when the call ended without one, and connected / busy /
+ * unanswered / failed only from the transferred leg's status in that record.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
@@ -20,7 +23,14 @@ type Client = SupabaseClient<Database>;
 
 export type HandoffConsent = "accepted" | "declined";
 export type TransferOutcome =
-  "connected" | "unanswered" | "busy" | "failed" | "not_attempted" | "attempted";
+  | "connected"
+  | "unanswered"
+  | "busy"
+  | "failed"
+  | "not_attempted"
+  | "attempted"
+  | "initiated"
+  | "not_transferred";
 
 /** agent_configs.capabilities keys that switch on the human transfer. */
 const TRANSFER_KEYS = UNIVERSAL_CAPABILITIES.find((c) => c.id === "call_transfer")?.keys ?? [];
@@ -37,30 +47,75 @@ export function parseConsent(v: unknown): HandoffConsent | null {
 
 /**
  * What happens to this handoff. `transferReady`: the agent was built with the platform transfer
- * (a fixed value on its save_enquiry tool), so it can actually start one. `transferNumber`: the
- * customer's team number, or null when transfer is off or has no valid number.
+ * (a fixed value on its save_enquiry tool), so it can actually start one. `destination`: the
+ * customer's team number (null when transfer is off or has no valid number) and whether that exact
+ * number passed a test transfer. An unverified number is dialled only for the customer's test
+ * callers, which is how it gets verified; every other caller is told the team will get back.
  */
 export function handoffDecision(o: {
   consent: HandoffConsent;
   transferFailed: boolean;
   transferReady: boolean;
-  transferNumber: string | null;
+  destination: TransferDestination;
+  testCall: boolean;
 }): { transfer: "start" | "none"; outcome: TransferOutcome } {
   if (o.consent === "declined") return { transfer: "none", outcome: "not_attempted" };
   if (o.transferFailed) return { transfer: "none", outcome: "failed" };
-  if (o.transferReady && o.transferNumber) return { transfer: "start", outcome: "attempted" };
+  const { number, verified } = o.destination;
+  if (o.transferReady && number && (verified || o.testCall))
+    return { transfer: "start", outcome: "attempted" };
   return { transfer: "none", outcome: "not_attempted" };
 }
 
-/** The customer's team number when human transfer is on for this agent; null otherwise. */
-export async function transferNumberFor(
+export interface TransferDestination {
+  /** E.164; null when human transfer is off for this agent or the number is not valid. */
+  number: string | null;
+  /** The number is exactly the one that passed a supervised test transfer. */
+  verified: boolean;
+}
+
+const NO_DESTINATION: TransferDestination = { number: null, verified: false };
+
+/** Sha-256 of a destination, so events can name the number a test used without storing it. */
+export async function destinationSha(number: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(number));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * What Sarvam's call record says about a transfer ClickAI asked for. `endReason` is the call's
+ * end_reason; CALL_TRANSFER means the platform transferred the live call. `legStatus` is the
+ * transferred leg's status when the record carries one: it alone can say the team answered, was
+ * busy or did not answer. Never guessed: an unrecognised status keeps "initiated".
+ */
+export function providerTransferOutcome(
+  endReason: string | null,
+  legStatus: string | null,
+): TransferOutcome | null {
+  if (!endReason) return null; // no record yet: still attempted
+  if (endReason.toUpperCase() !== "CALL_TRANSFER") return "not_transferred";
+  const s = (legStatus ?? "").toLowerCase().replace(/[\s-]+/g, "_");
+  if (/^(answered|connected|completed|success(ful)?|bridged)$/.test(s)) return "connected";
+  if (/^(busy|user_busy)$/.test(s)) return "busy";
+  if (/^(no_answer|not_answered|unanswered|ring_timeout|timeout|timed_out)$/.test(s))
+    return "unanswered";
+  if (/^(failed|failure|rejected|declined|canceled|cancelled|error)$/.test(s)) return "failed";
+  return "initiated";
+}
+
+/**
+ * The customer's team destination for this agent: the number when human transfer is on and the
+ * number is valid, and whether it is the verified one. Read at the moment of the call, so a
+ * changed number or switch takes effect on the next handoff without rebuilding the agent.
+ */
+export async function transferDestinationFor(
   db: Client,
   scope: { organizationId: string; agentConfigId: string; businessId: string },
-): Promise<string | null> {
+): Promise<TransferDestination> {
   const [{ data: agent, error }, { data: business, error: bizError }] = await Promise.all([
     db
       .from("agent_configs")
-      .select("organization_id, capabilities, transfer_number")
+      .select("organization_id, capabilities, transfer_number, transfer_verified_number")
       .eq("id", scope.agentConfigId)
       .maybeSingle(),
     db
@@ -71,11 +126,13 @@ export async function transferNumberFor(
   ]);
   if (error) throw error;
   if (bizError) throw bizError;
-  if (!agent || agent.organization_id !== scope.organizationId) return null;
+  if (!agent || agent.organization_id !== scope.organizationId) return NO_DESTINATION;
   const caps = (agent.capabilities ?? {}) as Record<string, boolean>;
-  if (!TRANSFER_KEYS.some((k) => caps[k] === true) || !agent.transfer_number) return null;
+  if (!TRANSFER_KEYS.some((k) => caps[k] === true) || !agent.transfer_number) return NO_DESTINATION;
   const country = business?.organization_id === scope.organizationId ? business.country : null;
-  return normalizeCustomerPhone(agent.transfer_number, country ?? "IN");
+  const number = normalizeCustomerPhone(agent.transfer_number, country ?? "IN");
+  if (!number) return NO_DESTINATION;
+  return { number, verified: agent.transfer_verified_number === number };
 }
 
 export interface HandoffEnquiry {
@@ -146,10 +203,13 @@ async function saveOnce(db: Client, e: HandoffEnquiry): Promise<"saved" | "retry
       .from("leads")
       .update({
         ...handoff,
-        // A failed transfer stays failed if the agent repeats an earlier call.
+        // A known result (failed, or what Sarvam's record said) stays if the agent repeats an
+        // earlier call; a repeat never takes a result back to "attempted" or "not_attempted".
         transfer_outcome:
-          existing.transfer_outcome === "failed" && e.outcome === "attempted"
-            ? "failed"
+          existing.transfer_outcome &&
+          !["attempted", "not_attempted"].includes(existing.transfer_outcome) &&
+          (e.outcome === "attempted" || e.outcome === "not_attempted")
+            ? (existing.transfer_outcome as TransferOutcome)
             : e.outcome,
         ...(e.reason ? { unanswered_reason: e.reason.slice(0, 200) } : {}),
         enquiry_question: question.slice(0, 2000) || null,

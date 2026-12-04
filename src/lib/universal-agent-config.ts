@@ -123,7 +123,14 @@ export interface UniversalAgentConfig {
   capabilities: CapabilityStatus[];
   /** Master-agent tools to switch on / off for this customer's own agent. */
   tools: { enable: MasterAgentTool[]; disable: MasterAgentTool[] };
-  /** Destination for Sarvam's call_transfer, E.164; null when transfer is off. */
+  /**
+   * Human transfer is switched on: the agent is built with the platform call transfer to a
+   * per-call variable, and ClickAI supplies the team number at the handoff (or none, when no
+   * verified number is set). The number itself is not part of the agent, so changing it needs
+   * no rebuild.
+   */
+  callTransfer: boolean;
+  /** The team number as saved, E.164 (display only; null when off or not valid). */
   callTransferNumber: string | null;
   /** Problems that block activation (missing data for an enabled capability, or no business data at all). */
   blockers: string[];
@@ -144,11 +151,7 @@ function bookableHours(s: AgentSnapshot) {
 }
 
 /** Requirements for a capability that is switched on. */
-function missingFor(
-  id: UniversalCapabilityId,
-  s: AgentSnapshot,
-  transfer: string | null,
-): string[] {
+function missingFor(id: UniversalCapabilityId, s: AgentSnapshot): string[] {
   const missing: string[] = [];
   const activeServices = s.services.filter((x) => x.is_active);
   switch (id) {
@@ -164,9 +167,6 @@ function missingFor(
       if (activeServices.length === 0)
         missing.push("at least one active reservation type (for example Table booking)");
       if (!bookableHours(s)) missing.push("opening hours on at least one day");
-      break;
-    case "call_transfer":
-      if (!transfer) missing.push("a valid transfer phone number");
       break;
     default:
       break;
@@ -259,7 +259,7 @@ export function buildUniversalAgentConfig(
       id: def.id,
       label: def.label,
       enabled,
-      missing: enabled ? missingFor(def.id, s, transfer) : [],
+      missing: enabled ? missingFor(def.id, s) : [],
     };
   });
 
@@ -275,9 +275,9 @@ export function buildUniversalAgentConfig(
   for (const c of capabilities)
     for (const m of c.missing) blockers.push(`${c.label} is on but needs ${m}.`);
 
-  const callTransferNumber = capabilities.find((c) => c.id === "call_transfer")?.enabled
-    ? transfer
-    : null;
+  // Without a (verified) number the transfer stays built but unused: save_enquiry tells the
+  // agent to start one only when ClickAI has a number to give it (handoff-enquiry.server.ts).
+  const callTransfer = Boolean(capabilities.find((c) => c.id === "call_transfer")?.enabled);
   const vl =
     voiceLanguage === undefined
       ? { config: null, problem: null }
@@ -287,12 +287,16 @@ export function buildUniversalAgentConfig(
     businessType,
     capabilities,
     tools: { enable: enabledTools, disable: disabledTools },
-    callTransferNumber,
+    callTransfer,
     blockers,
     voiceLanguage: vl.config,
     voiceLanguageProblem: vl.problem,
   };
-  return { ...core, fingerprint: fingerprintOf(core) };
+  return {
+    ...core,
+    callTransferNumber: callTransfer ? transfer : null,
+    fingerprint: fingerprintOf(core),
+  };
 }
 
 /** Whether an enabled capability allows a given agent API tool (runtime guard). */

@@ -100,7 +100,7 @@ describe("saveAgentConfiguration — save-only workflow activates the existing a
   test("looks up the existing agent_configs row by business_id and throws rather than creating a new one when missing", () => {
     assert.match(
       fnSrc,
-      /\.from\("agent_configs"\)\s*\n\s*\.select\("id, greetings, active_version, employee_type, sarvam_application_id"\)\s*\n\s*\.eq\("business_id", data\.businessId\)/,
+      /\.from\("agent_configs"\)\s*\n\s*\.select\("id, greetings, active_version, employee_type, sarvam_application_id, capabilities"\)\s*\n\s*\.eq\("business_id", data\.businessId\)/,
     );
     assert.match(
       fnSrc,
@@ -173,8 +173,13 @@ describe("saveAgentConfiguration — save-only workflow activates the existing a
   test("merges deriveBackendPermissions into what's stored — a dashboard toggle actually grants/revokes the backend permission key, not just its own UI id", () => {
     assert.match(
       fnSrc,
-      /capabilities:\s*\{\s*\.\.\.data\.capabilities,\s*\.\.\.deriveBackendPermissions\(data\.capabilities\)\s*\}/,
+      /capabilities:\s*\{\s*\.\.\.data\.capabilities,\s*\.\.\.deriveBackendPermissions\(data\.capabilities\),[\s\S]*?\.\.\.keepTransferSwitch\(agentRow\.capabilities\),\s*\}/,
     );
+  });
+
+  test("human transfer and its number are left to the handoff settings, never overwritten here", () => {
+    assert.doesNotMatch(fnSrc, /transfer_number:/);
+    assert.match(fnSrc, /\.\.\.keepTransferSwitch\(agentRow\.capabilities\),\s*\}/);
   });
 
   test("imports deriveBackendPermissions from business-types rather than reimplementing the key mapping inline", () => {

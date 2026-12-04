@@ -126,11 +126,25 @@ const saveAgentConfigurationInput = z.object({
   after_hours_behavior: z.enum(["take_message", "answer_normally", "transfer"]),
   // Optional so a dashboard build without the selector keeps the stored value.
   employee_type: z.enum(["receptionist", "sales_executive", "customer_care_executive"]).optional(),
-  transfer_number: z.string().trim().max(20).nullable(),
+  /**
+   * Accepted from a dashboard build that still sends it, and ignored: the team number and the
+   * transfer switch belong to the human handoff settings (handoff-settings.functions.ts), which
+   * validate and verify them.
+   */
+  transfer_number: z.string().trim().max(20).nullable().optional(),
   custom_personality: z.string().trim().max(2000).nullable(),
   greeting: z.string().trim().max(1000),
   capabilities: z.record(z.string(), z.boolean()),
 });
+
+/** The stored human-transfer switch, which only the handoff settings change. */
+function keepTransferSwitch(stored: unknown): Record<string, boolean> {
+  const caps = (stored ?? {}) as Record<string, boolean>;
+  return {
+    transfer_to_human: caps["transfer_to_human"] === true,
+    call_transfer: caps["call_transfer"] === true,
+  };
+}
 
 export const saveAgentConfiguration = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -148,7 +162,7 @@ export const saveAgentConfiguration = createServerFn({ method: "POST" })
 
     const { data: agentRow } = await supabaseAdmin
       .from("agent_configs")
-      .select("id, greetings, active_version, employee_type, sarvam_application_id")
+      .select("id, greetings, active_version, employee_type, sarvam_application_id, capabilities")
       .eq("business_id", data.businessId)
       .maybeSingle();
     if (!agentRow) throw new Error("Agent configuration not found for this business.");
@@ -174,7 +188,6 @@ export const saveAgentConfiguration = createServerFn({ method: "POST" })
         speaking_pace: data.speaking_pace,
         after_hours_behavior: data.after_hours_behavior,
         ...(data.employee_type ? { employee_type: data.employee_type } : {}),
-        transfer_number: data.transfer_number || null,
         custom_personality: data.custom_personality || null,
         // The dashboard's own capability ids (book_appointment,
         // check_availability, ...) are preserved as-is alongside the
@@ -183,7 +196,12 @@ export const saveAgentConfiguration = createServerFn({ method: "POST" })
         // comment for why these must actually match what
         // calendar-tools.server.ts/ai-tools.server.ts/agent-instructions.ts
         // check, not just what the toggle itself is named.
-        capabilities: { ...data.capabilities, ...deriveBackendPermissions(data.capabilities) },
+        capabilities: {
+          ...data.capabilities,
+          ...deriveBackendPermissions(data.capabilities),
+          // Human transfer stays as the handoff settings saved it.
+          ...keepTransferSwitch(agentRow.capabilities),
+        },
         greetings,
       })
       .eq("id", agentRow.id);

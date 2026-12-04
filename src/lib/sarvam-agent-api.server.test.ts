@@ -11,6 +11,7 @@ import {
   type AgentApiDeps,
 } from "./sarvam-agent-api.server.ts";
 import type { ToolExecutionContext } from "./ai-tools.server.ts";
+import { normalizeCustomerPhone } from "./phone-number.ts";
 
 /**
  * Multi-tenant tests of the Sarvam agent API with Sarvam-shaped HTTP
@@ -2124,10 +2125,18 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     ...over,
   });
   const leads = () => db.tables["leads"] ?? [];
-  const transferOn = (org: string, team: string | null) => {
+  /** Transfer on with `team`; `verified` is the E.164 number that passed a test transfer. */
+  const transferOn = (org: string, team: string | null, verified: string | null = null) => {
     const a = db.tables["agent_configs"]!.find((x) => x["organization_id"] === org)!;
     a["capabilities"] = { ...(a["capabilities"] as object), transfer_to_human: true };
     a["transfer_number"] = team;
+    a["transfer_verified_number"] =
+      verified ?? (team ? (normalizeCustomerPhone(team, "IN") ?? null) : null);
+  };
+  const testCallerOn = (org: string, phone: string) => {
+    db.tables["sarvam_agent_integrations"]!.find((r) => r["organization_id"] === org)![
+      "test_caller_numbers"
+    ] = [phone];
   };
 
   test("the live failure: Sarvam's national-format caller id now saves the callback", async () => {
@@ -2315,6 +2324,66 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
         400,
         JSON.stringify(bad),
       );
+  });
+
+  test("an unverified number: real callers are not transferred, test callers are", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM, "+919800000000"); // verified an older number
+    const real = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(real.body["saved"], true);
+    assert.equal(real.body["transfer"], "none");
+    assert.equal(real.body["transfer_outcome"], "not_attempted");
+    assert.equal(real.body["transfer_number"], undefined);
+    assert.equal(leads()[0]!["transfer_outcome"], "not_attempted");
+    // The owner calls from a registered test number to verify it: that call is transferred.
+    testCallerOn(ORG_SMILE, "+917900690030");
+    const test = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ interaction_id: "20261204/t-1" }),
+    );
+    assert.equal(test.body["test_call"], true);
+    assert.equal(test.body["transfer"], "start");
+    assert.equal(test.body["transfer_number"], SMILE_TEAM);
+    assert.equal(leads().length, 1, "a test call saves no lead");
+    const ev = (db.tables["sarvam_agent_events"] ?? []).find(
+      (e) => e["interaction_id"] === "20261204/t-1",
+    )!;
+    const detail = ev["detail"] as Record<string, unknown>;
+    assert.equal(detail["transfer"], "start");
+    assert.equal(detail["destination_verified"], false);
+    assert.match(String(detail["destination_sha"]), /^[0-9a-f]{64}$/);
+    assert.ok(!JSON.stringify(detail).includes("9811111111"), "the number itself is not stored");
+  });
+
+  test("a changed team number takes effect on the next call, and needs verifying again", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const before = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(before.body["transfer_number"], SMILE_TEAM);
+    db.tables["agent_configs"]!.find((x) => x["organization_id"] === ORG_SMILE)![
+      "transfer_number"
+    ] = "+919833333333";
+    const after = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ interaction_id: "20261204/h-9" }),
+    );
+    assert.equal(after.body["transfer"], "none", "the new number is not verified yet");
+    transferOn(ORG_SMILE, "+919833333333");
+    const verified = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ interaction_id: "20261204/h-10" }),
+    );
+    assert.equal(verified.body["transfer_number"], "+919833333333");
+  });
+
+  test("transfer switched off: nothing is transferred, even to a verified number", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const a = db.tables["agent_configs"]!.find((x) => x["organization_id"] === ORG_SMILE)!;
+    a["capabilities"] = { ...(a["capabilities"] as object), transfer_to_human: false };
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(r.body["transfer"], "none");
+    assert.equal(r.body["saved"], true);
   });
 
   test("an outbound agent's credential cannot save enquiries or reach a transfer", async () => {
