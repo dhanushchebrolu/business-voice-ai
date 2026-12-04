@@ -782,7 +782,7 @@ describe("multilingual provisioning (2026-12-04): every supported language, no a
 
 describe("universal human handoff on every new agent (docs/handoff-enquiries.md)", () => {
   const saveEnquiry = (a: {
-    tools: { name: string; connector_config: Record<string, unknown> }[];
+    tools: { name: string; enabled?: boolean; connector_config: Record<string, unknown> }[];
   }) => a.tools.find((t) => t.name === "save_enquiry")!;
   const ready = (t: { connector_config: Record<string, unknown> }) =>
     (t.connector_config["body"] as { name: string; value?: unknown }[]).find(
