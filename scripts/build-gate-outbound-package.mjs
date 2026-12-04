@@ -520,7 +520,12 @@ const TRANSFER_AGENT_COLS = [
   "transfer_verified_at",
   "transfer_verification_interaction_id",
 ];
-const TRANSFER_LEAD_COLS = ["transfer_end_reason", "transfer_leg_status", "transfer_checked_at"];
+const TRANSFER_LEAD_COLS = [
+  "transfer_end_reason",
+  "transfer_leg_status",
+  "transfer_checked_at",
+  "transfer_attempts",
+];
 const agentCol = (c) =>
   `EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'agent_configs' AND column_name = '${c}')`;
 GATES[20261216090000] = {
@@ -537,6 +542,7 @@ GATES[20261216090000] = {
      AND ${TRANSFER_LEAD_COLS.map(leadsCol).join("\n     AND ")}
      AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_configs_transfer_verified_check' AND conrelid = 'public.agent_configs'::regclass)
      AND ${leadsCheck("leads_transfer_evidence_check")}
+     AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'leads_transfer_evidence_check' AND conrelid = 'public.leads'::regclass)) LIKE '%transfer_attempts%'
      AND pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'leads_transfer_outcome_check' AND conrelid = 'public.leads'::regclass)) LIKE '%not_transferred%'
      AND to_regclass('public.idx_leads_transfer_pending') IS NOT NULL
      AND NOT has_table_privilege('authenticated', 'public.agent_configs', 'UPDATE')`,

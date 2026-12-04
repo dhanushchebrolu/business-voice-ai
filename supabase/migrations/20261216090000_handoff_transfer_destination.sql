@@ -10,8 +10,12 @@
 -- leads: what Sarvam's call record said about a transfer ClickAI asked for. transfer_end_reason is
 -- the call's end_reason (CALL_TRANSFER when the platform transferred the live call),
 -- transfer_leg_status the transferred leg's status when Sarvam's record carries one (raw, as given).
+-- transfer_attempts counts the transfers ClickAI started on the call: a new one only after the
+-- previous one was reported failed, so every attempt before the last one failed, and
+-- transfer_outcome is always the latest attempt's result.
 -- New outcomes: initiated (the platform transferred the call; whether the team answered is not
--- reported) and not_transferred (the call ended without a transfer). Additive and nullable.
+-- reported) and not_transferred (the call ended without a transfer). Additive: nullable columns,
+-- plus the counter, which defaults to 0 (no table rewrite).
 
 ALTER TABLE public.agent_configs
   ADD COLUMN IF NOT EXISTS transfer_verified_number text,
@@ -28,7 +32,8 @@ ALTER TABLE public.agent_configs ADD CONSTRAINT agent_configs_transfer_verified_
 ALTER TABLE public.leads
   ADD COLUMN IF NOT EXISTS transfer_end_reason text,
   ADD COLUMN IF NOT EXISTS transfer_leg_status text,
-  ADD COLUMN IF NOT EXISTS transfer_checked_at timestamptz;
+  ADD COLUMN IF NOT EXISTS transfer_checked_at timestamptz,
+  ADD COLUMN IF NOT EXISTS transfer_attempts integer NOT NULL DEFAULT 0;
 
 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_outcome_check;
 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check
@@ -38,7 +43,8 @@ ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_outcome_check
 
 ALTER TABLE public.leads DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check;
 ALTER TABLE public.leads ADD CONSTRAINT leads_transfer_evidence_check
-  CHECK (char_length(transfer_end_reason) <= 100 AND char_length(transfer_leg_status) <= 200);
+  CHECK (char_length(transfer_end_reason) <= 100 AND char_length(transfer_leg_status) <= 200
+         AND transfer_attempts BETWEEN 0 AND 1000);
 
 -- The transfer-result sweep: transfers still waiting for Sarvam's call record.
 CREATE INDEX IF NOT EXISTS idx_leads_transfer_pending

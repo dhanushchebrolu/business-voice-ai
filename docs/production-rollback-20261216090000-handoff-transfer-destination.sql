@@ -4,7 +4,8 @@
 -- recorded transfer results; the leads and their enquiries stay. Results the old outcome list does
 -- not know become 'attempted' again. Export them first if they are still needed:
 --   COPY (SELECT id, organization_id, transfer_outcome, transfer_end_reason, transfer_leg_status,
---                transfer_checked_at FROM public.leads WHERE transfer_checked_at IS NOT NULL)
+--                transfer_checked_at, transfer_attempts FROM public.leads
+--          WHERE transfer_checked_at IS NOT NULL OR transfer_attempts > 0)
 --     TO STDOUT WITH CSV HEADER;
 BEGIN;
 DROP INDEX IF EXISTS public.idx_leads_transfer_pending;
@@ -13,6 +14,7 @@ UPDATE public.leads SET transfer_outcome = 'attempted'
 ALTER TABLE public.leads
   DROP CONSTRAINT IF EXISTS leads_transfer_evidence_check,
   DROP CONSTRAINT IF EXISTS leads_transfer_outcome_check,
+  DROP COLUMN IF EXISTS transfer_attempts,
   DROP COLUMN IF EXISTS transfer_checked_at,
   DROP COLUMN IF EXISTS transfer_leg_status,
   DROP COLUMN IF EXISTS transfer_end_reason;

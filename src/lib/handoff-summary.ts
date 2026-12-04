@@ -1,11 +1,14 @@
 /**
  * The one line the leads page shows for an unanswered enquiry (docs/handoff-enquiries.md), so the
- * team knows what to follow up. Pure: shared by the page and its test.
+ * team knows what to follow up: the latest transfer's result, and how many earlier ones failed.
+ * Pure: shared by the page and its test.
  */
 export function handoffSummary(lead: {
   handoff_at?: string | null;
   handoff_consent?: string | null;
   transfer_outcome?: string | null;
+  /** Transfers started on the call; every one before the last failed (markTransferAttempted). */
+  transfer_attempts?: number | null;
 }): string | null {
   if (!lead.handoff_at) return null;
   if (lead.handoff_consent === "declined") return "Unanswered question · follow up";
@@ -19,5 +22,8 @@ export function handoffSummary(lead: {
     failed: "transfer failed",
     not_attempted: "not connected",
   };
-  return `Asked for the team · ${outcome[lead.transfer_outcome ?? ""] ?? "not connected"} · follow up`;
+  const earlier = (lead.transfer_attempts ?? 0) - 1;
+  const history =
+    earlier > 0 ? ` · ${earlier} earlier transfer${earlier > 1 ? "s" : ""} failed` : "";
+  return `Asked for the team · ${outcome[lead.transfer_outcome ?? ""] ?? "not connected"}${history} · follow up`;
 }

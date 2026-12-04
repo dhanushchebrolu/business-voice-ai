@@ -146,9 +146,10 @@ describe("handoff_transfer_destination", () => {
     );
     assert.deepEqual(
       ok(
-        `SELECT transfer_outcome || '|' || enquiry_question || '|' || coalesce(transfer_end_reason, '-') FROM public.leads WHERE id = '${LEAD}';`,
+        `SELECT transfer_outcome || '|' || enquiry_question || '|' || coalesce(transfer_end_reason, '-') || '|' || transfer_attempts FROM public.leads WHERE id = '${LEAD}';`,
       ),
-      ["attempted|Home delivery?|-"],
+      ["attempted|Home delivery?|-|0"],
+      "an existing lead counts no transfer attempts",
     );
   });
 
@@ -183,6 +184,34 @@ describe("handoff_transfer_destination", () => {
     refused(
       `UPDATE public.leads SET transfer_end_reason = repeat('x', 101) WHERE id = '${LEAD}';`,
       /leads_transfer_evidence_check/,
+    );
+    refused(
+      `UPDATE public.leads SET transfer_attempts = -1 WHERE id = '${LEAD}';`,
+      /leads_transfer_evidence_check/,
+    );
+    refused(
+      `UPDATE public.leads SET transfer_attempts = NULL WHERE id = '${LEAD}';`,
+      /null value in column "transfer_attempts"/,
+    );
+  });
+
+  test("a retry after a failure moves the same lead on, conditionally, counting each attempt", (t) => {
+    if (!ready(t)) return;
+    ok(
+      `UPDATE public.leads SET transfer_outcome = 'failed', transfer_attempts = 1 WHERE id = '${LEAD}';`,
+    );
+    // markTransferAttempted's conditional update: only from the state it read.
+    const mark = (from: string, attempts: number) =>
+      ok(
+        `UPDATE public.leads SET transfer_outcome = 'attempted', transfer_attempts = ${attempts + 1} WHERE id = '${LEAD}' AND organization_id = '${ORG}' AND transfer_outcome = '${from}' AND transfer_attempts = ${attempts} RETURNING id;`,
+      );
+    assert.deepEqual(mark("failed", 1), [LEAD]);
+    assert.deepEqual(mark("failed", 1), [], "a second, concurrent retry changes nothing");
+    assert.deepEqual(
+      ok(
+        `SELECT transfer_outcome || '|' || transfer_attempts || '|' || enquiry_question FROM public.leads WHERE id = '${LEAD}';`,
+      ),
+      ["attempted|2|Home delivery?"],
     );
   });
 

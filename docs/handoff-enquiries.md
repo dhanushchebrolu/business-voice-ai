@@ -1,12 +1,12 @@
 # Human handoff and unanswered enquiries (platform-wide)
 
-Status (2026-12-05):
+Status (2026-12-04):
 
 - **Enquiries:** released. Worker 66614312 and migration 20261214090000 are live; VAA-000005 runs
   v3 with transfer off.
 - **Live transfer:** verified destination, result sweep and owner settings are on branch
-  `feature/handoff-transfer` and tested locally. **Not pushed, no migration applied, nothing
-  deployed, no live agent changed, no call placed.**
+  `feature/handoff-transfer` (PR #9). **No migration applied, nothing deployed, no live agent
+  changed, no call placed.**
 
 ## What every agent does
 
@@ -33,20 +33,20 @@ platform speaks them in the caller's language, like every other line.
 
 ## Where it lives (no per-agent logic)
 
-| Piece                                                       | File                                                                                  |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Tool definition, reply template, transfer config            | `src/lib/sarvam-agent-tools-spec.ts`                                                  |
-| Endpoint `POST /api/public/sarvam/agent/tools/save_enquiry` | `src/lib/sarvam-agent-api.server.ts`                                                  |
-| Save, retry, idempotency, transfer decision                 | `src/lib/handoff-enquiry.server.ts`                                                   |
-| Prompt core: the "Handoff" section                          | `src/lib/sarvam-agent-prompt.ts`                                                      |
-| Always on for every customer; template v2                   | `src/lib/universal-agent-config.ts`                                                   |
-| Work order carries `callTransfer`                           | `src/lib/operator-bridge.server.ts`                                                   |
-| Builder: handoff variable, transfer on/off, read-back       | `src/lib/sarvam-agent-builder.server.ts`                                              |
-| Dashboard line                                              | `src/routes/app.leads.tsx`, `src/lib/handoff-summary.ts`                              |
-| Owner settings, verification                                | `src/lib/handoff-settings.functions.ts`, `src/components/app/HandoffSettingsCard.tsx` |
-| Transfer result sweep                                       | `src/lib/handoff-transfer-reconcile.server.ts`                                        |
-| Verified number, result columns                             | `supabase/migrations/20261216090000_handoff_transfer_destination.sql`                 |
-| Schema                                                      | `supabase/migrations/20261214090000_call_handoff_enquiries.sql`                       |
+| Piece                                                       | File                                                                               |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Tool definition, reply template, transfer config            | `src/lib/sarvam-agent-tools-spec.ts`                                               |
+| Endpoint `POST /api/public/sarvam/agent/tools/save_enquiry` | `src/lib/sarvam-agent-api.server.ts`                                               |
+| Save, retry, idempotency, transfer decision                 | `src/lib/handoff-enquiry.server.ts`                                                |
+| Prompt core: the "Handoff" section                          | `src/lib/sarvam-agent-prompt.ts`                                                   |
+| Always on for every customer; template v2                   | `src/lib/universal-agent-config.ts`                                                |
+| Work order carries `callTransfer`                           | `src/lib/operator-bridge.server.ts`                                                |
+| Builder: handoff variable, transfer on/off, read-back       | `src/lib/sarvam-agent-builder.server.ts`                                           |
+| Dashboard line                                              | `src/routes/app.leads.tsx`, `src/lib/handoff-summary.ts`                           |
+| Owner settings, verification, who may change them           | `src/lib/handoff-settings.server.ts`, `src/components/app/HandoffSettingsCard.tsx` |
+| Transfer result sweep                                       | `src/lib/handoff-transfer-reconcile.server.ts`                                     |
+| Verified number, result columns                             | `supabase/migrations/20261216090000_handoff_transfer_destination.sql`              |
+| Schema                                                      | `supabase/migrations/20261214090000_call_handoff_enquiries.sql`                    |
 
 - `save_enquiry` is in `ALWAYS_ON`: every customer, every category, every capability set.
 - Human transfer follows the existing `call_transfer` capability (`transfer_to_human` /
@@ -71,7 +71,10 @@ New nullable `leads` columns:
 - `interaction_id`, `agent_config_id`
 - `enquiry_question`, `unanswered_reason`
 - `handoff_consent` (accepted | declined)
-- `transfer_outcome` (connected | unanswered | busy | failed | not_attempted | attempted; initiated | not_transferred since 20261216090000)
+- `transfer_outcome` (connected | unanswered | busy | failed | not_attempted | attempted; initiated | not_transferred since 20261216090000): the **latest** transfer attempt's result
+- `transfer_attempts` (since 20261216090000): transfers started on the call. A new one starts only
+  after the previous one was reported failed, so every attempt before the last failed. Each
+  attempt and each failure report is also in `sarvam_agent_events` (kind `handoff`).
 - `handoff_at`
 
 Plus an index for the follow-up list.
@@ -81,7 +84,11 @@ Plus an index for the follow-up list.
 - **Idempotent:**
   - A repeated or retried call updates the same row.
   - A different second question on the same call is appended.
-  - `failed` is never overwritten by a retried `attempted`.
+  - A repeated or later save never takes `attempted`, `failed` or Sarvam's result back to
+    `not_attempted`, and the same transfer asked for twice is counted once.
+  - After a reported failure, a new transfer starts only when the caller asks again and ClickAI
+    can transfer: the lead moves `failed` → `attempted` and `transfer_attempts` goes up, by a
+    conditional update on the state just read (a concurrent request loses and does not transfer).
   - A callback lead on the same call is enriched, not duplicated.
 - **Bounded retries:** 3 attempts on transient errors or thrown errors. A constraint error is final.
   Every attempt is audited in `sarvam_agent_events` (kind `handoff`).
@@ -133,6 +140,8 @@ Plus an index for the follow-up list.
    never the number.
 
 3. **Verification (owner, dashboard "Human handoff" card):**
+   - Only a workspace **owner or admin** can change the switch or the number, or verify it
+     (`handoff-settings.server.ts`, `HANDOFF_MANAGER_ROLES`). Other members see the card read-only.
    - The owner enters the team number: E.164 with +. A ClickAI agent number of any tenant is
      refused, so a transfer cannot loop to an AI.
    - The owner calls the agent from a registered test number, asks for the team and answers the

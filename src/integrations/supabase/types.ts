@@ -1435,6 +1435,7 @@ export type Database = {
           handoff_consent: string | null;
           interaction_id: string | null;
           transfer_outcome: string | null;
+          transfer_attempts: number;
           transfer_checked_at: string | null;
           transfer_end_reason: string | null;
           transfer_leg_status: string | null;
@@ -1463,6 +1464,7 @@ export type Database = {
           handoff_consent?: string | null;
           interaction_id?: string | null;
           transfer_outcome?: string | null;
+          transfer_attempts?: number;
           transfer_checked_at?: string | null;
           transfer_end_reason?: string | null;
           transfer_leg_status?: string | null;
@@ -1491,6 +1493,7 @@ export type Database = {
           handoff_consent?: string | null;
           interaction_id?: string | null;
           transfer_outcome?: string | null;
+          transfer_attempts?: number;
           transfer_checked_at?: string | null;
           transfer_end_reason?: string | null;
           transfer_leg_status?: string | null;

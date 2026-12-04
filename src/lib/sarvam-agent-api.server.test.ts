@@ -12,6 +12,8 @@ import {
 } from "./sarvam-agent-api.server.ts";
 import type { ToolExecutionContext } from "./ai-tools.server.ts";
 import { normalizeCustomerPhone } from "./phone-number.ts";
+import { reconcileHandoffTransfers } from "./handoff-transfer-reconcile.server.ts";
+import { handoffSummary } from "./handoff-summary.ts";
 
 /**
  * Multi-tenant tests of the Sarvam agent API with Sarvam-shaped HTTP
@@ -56,7 +58,9 @@ class FakeDb {
           // Primary key, as in PostgreSQL.
           if (r["id"] && rows().some((e) => e["id"] === r["id"]))
             return { data: null, error: { code: "23505", message: "duplicate key" } };
-          const row = { id: crypto.randomUUID(), ...r };
+          // Column defaults, as in PostgreSQL.
+          const defaults: Row = table === "leads" ? { transfer_attempts: 0 } : {};
+          const row = { id: crypto.randomUUID(), ...defaults, ...r };
           rows().push(row);
           inserted.push({ ...row });
         }
@@ -83,6 +87,15 @@ class FakeDb {
         filters.push((r) => r[col] !== null && r[col] !== undefined),
         builder
       ),
+      lt: (col: string, val: string) => (filters.push((r) => String(r[col]) < val), builder),
+      gt: (col: string, val: string) => (filters.push((r) => String(r[col]) > val), builder),
+      // Only the transfer-result sweep's form: `<col>.is.null,<col>.lt.<value>`.
+      or: (expr: string) => {
+        const [col, rest] = expr.split(".is.null,");
+        const before = rest!.split(".lt.")[1]!;
+        filters.push((r) => r[col!] == null || String(r[col!]) < before);
+        return builder;
+      },
       order: () => builder,
       limit: () => builder,
       update: (payload: Row) => ((op = { kind: "update", payload }), builder),
@@ -2256,11 +2269,20 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     const orig = db.from;
     db.from = ((t: string) => {
       const b = orig(t) as unknown as Record<string, unknown>;
+      const update = b["update"] as (p: Row) => unknown;
+      // Only markTransferAttempted's update (it alone writes transfer_attempts) times out.
       if (t === "leads")
-        b["in"] = () => ({
-          then: (ok: (v: unknown) => void) =>
-            ok({ data: null, error: { code: "57014", message: "statement timeout" } }),
-        });
+        b["update"] = (p: Row) => {
+          if (!("transfer_attempts" in p)) return update(p);
+          const failing: Record<string, unknown> = {
+            eq: () => failing,
+            select: async () => ({
+              data: null,
+              error: { code: "57014", message: "statement timeout" },
+            }),
+          };
+          return failing;
+        };
       return b;
     }) as typeof db.from;
     const abc = await call("tools/save_enquiry", tokens[ORG_ABC]!, enquiry());
@@ -2299,21 +2321,155 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     );
   });
 
-  test("accepted, transfer then fails: the same lead becomes failed and stays failed", async () => {
-    transferOn(ORG_SMILE, SMILE_TEAM);
-    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
-    const failed = await call(
+  /** The agent reports that the platform transfer it was told to start failed. */
+  const reportFailed = () =>
+    call(
       "tools/save_enquiry",
       tokens[ORG_SMILE]!,
       enquiry({ question: "", transfer_status: "failed" }),
     );
+  /** Runs the transfer-result sweep after the call, with Sarvam's record for it. */
+  const sweepAfterCall = async (endReason: string) => {
+    const handoffAt = new Date(String(leads()[0]!["handoff_at"]));
+    db.tables["agent_configs"]!.find((a) => a["organization_id"] === ORG_SMILE)!["sarvam_app_id"] =
+      "app-smile";
+    const asked: string[] = [];
+    const summary = await reconcileHandoffTransfers(
+      db as never,
+      {
+        findInteractionEnd: async (appId, interactionId) => {
+          asked.push(`${appId} ${interactionId}`);
+          return { interactionId, endReason, transferFields: null, transferStatus: null };
+        },
+      },
+      new Date(handoffAt.getTime() + 10 * 60_000),
+    );
+    return { summary, asked };
+  };
+
+  test("accepted, transfer then fails: the same lead becomes failed; a repeated report changes nothing", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(leads()[0]!["transfer_attempts"], 1);
+    const failed = await reportFailed();
     assert.equal(failed.body["transfer"], "none");
     assert.equal(failed.body["transfer_outcome"], "failed");
     assert.equal(failed.body["saved"], true);
-    // A retried first request must not turn it back into "attempted".
-    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    await reportFailed();
     assert.equal(leads().length, 1);
     assert.equal(leads()[0]!["transfer_outcome"], "failed");
+    assert.equal(leads()[0]!["transfer_attempts"], 1);
+    assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?");
+  });
+
+  test("failed, retry, transferred: the lead shows the latest attempt and the earlier failure", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    await reportFailed();
+    // The caller asks for the team again: a new transfer is started and counted.
+    const retry = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ question: "Can I speak to the doctor?" }),
+    );
+    assert.equal(retry.body["transfer"], "start");
+    assert.equal(retry.body["transfer_number"], SMILE_TEAM);
+    let row = leads()[0]!;
+    assert.equal(leads().length, 1, "still one lead for the call");
+    assert.equal(
+      row["transfer_outcome"],
+      "attempted",
+      "the latest attempt, waiting for the record",
+    );
+    assert.equal(row["transfer_attempts"], 2);
+    assert.equal(row["enquiry_question"], "Do you deliver at home?\nCan I speak to the doctor?");
+    // The earlier failure stays in the call's history.
+    const outcomes = handoffEvents().map((e) => (e["detail"] as Row)["transfer_outcome"]);
+    assert.deepEqual(outcomes, ["attempted", "failed", "attempted"]);
+    // After the call, Sarvam's record shows the transfer: the latest attempt is resolved.
+    const { summary, asked } = await sweepAfterCall("CALL_TRANSFER");
+    assert.deepEqual(asked, ["app-smile 20261204/h-1"]);
+    assert.equal(summary.resolved, 1);
+    row = leads()[0]!;
+    assert.equal(row["transfer_outcome"], "initiated");
+    assert.equal(row["transfer_attempts"], 2);
+    assert.equal(
+      handoffSummary(row as never),
+      "Asked for the team · transferred, answer not reported · 1 earlier transfer failed · follow up",
+    );
+  });
+
+  test("failed, retry, failed again: the lead stays failed, counts both, and the sweep leaves it", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    await reportFailed();
+    const retry = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(retry.body["transfer"], "start");
+    const again = await reportFailed();
+    assert.equal(again.body["transfer_outcome"], "failed");
+    const row = leads()[0]!;
+    assert.equal(row["transfer_outcome"], "failed");
+    assert.equal(row["transfer_attempts"], 2);
+    assert.equal(row["enquiry_question"], "Do you deliver at home?");
+    const { summary, asked } = await sweepAfterCall("CALL_TRANSFER");
+    assert.deepEqual(asked, [], "a reported failure is not looked up");
+    assert.equal(summary.candidates, 0);
+    assert.equal(leads()[0]!["transfer_outcome"], "failed");
+    assert.equal(
+      handoffSummary(leads()[0]! as never),
+      "Asked for the team · transfer failed · 1 earlier transfer failed · follow up",
+    );
+  });
+
+  test("the same transfer asked for twice is one attempt; a later save never undoes it", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    const repeat = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(repeat.body["transfer"], "start");
+    assert.equal(leads()[0]!["transfer_attempts"], 1);
+    // A later "no" on the same call does not hide the started transfer.
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry({ consent: "declined" }));
+    assert.equal(leads()[0]!["transfer_outcome"], "attempted");
+    assert.equal(leads()[0]!["transfer_attempts"], 1);
+  });
+
+  test("a retry that cannot start (switch off, or the lead changed meanwhile) keeps the failure", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    await reportFailed();
+    // Switched off after the failure: no new attempt, the failure stays.
+    const agent = db.tables["agent_configs"]!.find((a) => a["organization_id"] === ORG_SMILE)!;
+    agent["capabilities"] = { ...(agent["capabilities"] as object), transfer_to_human: false };
+    const off = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(off.body["transfer"], "none");
+    assert.equal(off.body["saved"], true);
+    assert.equal(leads()[0]!["transfer_outcome"], "failed");
+    assert.equal(leads()[0]!["transfer_attempts"], 1);
+    // On again, but another request moves the lead between the read and the update.
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const orig = db.from;
+    db.from = ((t: string) => {
+      const b = orig(t) as unknown as Record<string, unknown>;
+      const select = b["select"] as (c?: string) => Record<string, unknown>;
+      if (t === "leads")
+        b["select"] = (c?: string) => {
+          const q = select(c);
+          if (c !== "transfer_outcome, transfer_attempts") return q;
+          const single = q["maybeSingle"] as () => Promise<{ data: Row | null }>;
+          q["maybeSingle"] = async () => {
+            const r = await single();
+            leads()[0]!["transfer_attempts"] = 2; // a concurrent retry won
+            return r;
+          };
+          return q;
+        };
+      return b;
+    }) as typeof db.from;
+    const raced = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    db.from = orig;
+    assert.equal(raced.body["transfer"], "none", "this request does not transfer");
+    assert.equal(raced.body["transfer_number"], undefined);
+    assert.equal(leads()[0]!["transfer_outcome"], "failed", "never overwritten by the loser");
     assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?");
   });
 
