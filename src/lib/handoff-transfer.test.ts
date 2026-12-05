@@ -34,7 +34,9 @@ describe("the transfer result comes only from Sarvam's call record", () => {
     assert.equal(providerTransferOutcome("CALL_TRANSFER", "busy"), "busy");
     assert.equal(providerTransferOutcome("CALL_TRANSFER", "no-answer"), "unanswered");
     assert.equal(providerTransferOutcome("CALL_TRANSFER", "NO_ANSWER"), "unanswered");
-    assert.equal(providerTransferOutcome("CALL_TRANSFER", "rejected"), "failed");
+    assert.equal(providerTransferOutcome("CALL_TRANSFER", "rejected"), "rejected");
+    assert.equal(providerTransferOutcome("CALL_TRANSFER", "Call-Rejected"), "rejected");
+    assert.equal(providerTransferOutcome("CALL_TRANSFER", "cancelled"), "failed");
     assert.equal(providerTransferOutcome("CALL_TRANSFER", "failed"), "failed");
   });
 

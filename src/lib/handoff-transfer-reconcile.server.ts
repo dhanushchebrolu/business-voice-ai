@@ -5,7 +5,7 @@
  * reports back during the call, so after it ends this sweep reads the call's record in Sarvam's
  * analytics and moves the lead on:
  *   - end_reason CALL_TRANSFER: the platform transferred the live call: "initiated", or
- *     connected / busy / unanswered / failed when the record carries the transferred leg's status;
+ *     connected / busy / unanswered / rejected / failed when the record carries the transferred leg's status;
  *   - any other end_reason: the call ended without a transfer: "not_transferred";
  *   - no record yet: unchanged, looked at again on a later run until it is a week old.
  * The enquiry itself is never touched or removed, whatever the result. A lead the agent already

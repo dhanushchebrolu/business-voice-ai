@@ -12,7 +12,7 @@
  * failed (the agent is still on the call and says so) is "failed". After the call, Sarvam's own
  * call record moves "attempted" on (handoff-transfer-reconcile.server.ts): "initiated" when it
  * transferred the call, "not_transferred" when the call ended without one, and connected / busy /
- * unanswered / failed only from the transferred leg's status in that record.
+ * unanswered / rejected / failed only from the transferred leg's status in that record.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
@@ -26,6 +26,7 @@ export type TransferOutcome =
   | "connected"
   | "unanswered"
   | "busy"
+  | "rejected"
   | "failed"
   | "not_attempted"
   | "attempted"
@@ -99,7 +100,8 @@ export function providerTransferOutcome(
   if (/^(busy|user_busy)$/.test(s)) return "busy";
   if (/^(no_answer|not_answered|unanswered|ring_timeout|timeout|timed_out)$/.test(s))
     return "unanswered";
-  if (/^(failed|failure|rejected|declined|canceled|cancelled|error)$/.test(s)) return "failed";
+  if (/^(rejected|declined|call_rejected)$/.test(s)) return "rejected";
+  if (/^(failed|failure|canceled|cancelled|error)$/.test(s)) return "failed";
   return "initiated";
 }
 

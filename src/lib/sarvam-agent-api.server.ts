@@ -26,6 +26,7 @@ import {
   transferStateOf,
   type TransferDestination,
 } from "./handoff-enquiry.server.ts";
+import { queueDeclinedCallback, queueHandoffFollowUp } from "./handoff-followup.server.ts";
 import { UNRESOLVED_SARVAM_STATUSES } from "./sarvam-call-review.ts";
 import {
   checkInboundAdmission,
@@ -1548,7 +1549,8 @@ export async function handleSarvamAgentRequest(
           transfer_outcome: decision.outcome,
           ...(await evidenceOf(transferNumber, destination.verified)),
         });
-        return reply(true, decision, transferNumber, { test_call: true });
+        // followup_queued: the test caller hears the line a real caller would; nothing is queued.
+        return reply(true, decision, transferNumber, { test_call: true, followup_queued: true });
       }
       // 1. Save the enquiry, with the outcome known before any transfer configuration is read.
       const pending = decide({ number: null, verified: false });
@@ -1576,7 +1578,10 @@ export async function handleSarvamAgentRequest(
           transfer_outcome: pending.outcome,
           error_code: "ENQUIRY_NOT_SAVED",
         });
-        return reply(false, pending, null, { error: { code: "ENQUIRY_NOT_SAVED" } });
+        return reply(false, pending, null, {
+          followup_queued: false,
+          error: { code: "ENQUIRY_NOT_SAVED" },
+        });
       }
       // 2. The lead's transfer state, then only the attempt this request names: the count ClickAI
       // last gave the agent (handoff_transfer_attempt), so a delayed duplicate of an earlier
@@ -1613,20 +1618,45 @@ export async function handleSarvamAgentRequest(
         }
       }
       const transferNumber = decision.transfer === "start" ? destination.number : null;
+      // 3. The team follow-up, before the caller hears anything: a blind transfer that is busy or
+      // unanswered never comes back to the agent, so this is the fallback (once per lead). Only
+      // for a caller who wanted the team: one who declined gets no callback task, unless they
+      // asked for a callback themselves (request_callback, before this or after it).
+      const followUp = {
+        leadId,
+        organizationId: auth.organizationId,
+        phone,
+        name: str(body, "customer_name", 200) ?? null,
+        question,
+      };
+      const callbackAlreadyRequested = async () => {
+        try {
+          return callFacts(await callEvents()).callback_recorded;
+        } catch (err) {
+          console.error("handoff:callback_lookup_failed", { error: (err as Error).message });
+          return false;
+        }
+      };
+      const followUpQueued =
+        consent === "declined" && !transferFailed
+          ? (await callbackAlreadyRequested()) && (await queueDeclinedCallback(db, followUp))
+          : await queueHandoffFollowUp(db, {
+              ...followUp,
+              transferring: decision.transfer === "start",
+            });
       await audit(deps, auth, "handoff", "ok", interactionId, {
         lead_id: leadId,
         consent,
         transfer_outcome: decision.outcome,
+        followup_queued: followUpQueued,
         ...attemptEvidence,
         ...(attempts === null ? {} : { attempts }),
         ...(await evidenceOf(transferNumber, destination.verified)),
       });
-      return reply(
-        true,
-        decision,
-        transferNumber,
-        attempts === null ? {} : { transfer_attempt: String(attempts) },
-      );
+      return reply(true, decision, transferNumber, {
+        followup_queued: followUpQueued,
+        ...(attempts === null ? {} : { transfer_attempt: String(attempts) }),
+      });
     }
 
     if (tool === "request_callback") {
@@ -1698,6 +1728,16 @@ export async function handleSarvamAgentRequest(
         askedAbout: str(body, "reason", 200) ?? "callback_requested",
         notes: str(body, "notes", 1000) ?? null,
       });
+      // The call's lead may be a handoff the caller declined: their own callback request makes it
+      // a follow-up (nothing happens for any other lead).
+      if (leadId)
+        await queueDeclinedCallback(deps.supabaseAdmin, {
+          leadId,
+          organizationId: auth.organizationId,
+          phone,
+          name: str(body, "customer_name", 200) ?? null,
+          question: null,
+        });
       await audit(deps, auth, "callback", leadId ? "ok" : "error", interactionId, {
         lead_id: leadId,
         ...(leadId ? {} : { error_code: "LEAD_NOT_SAVED" }),

@@ -202,14 +202,25 @@ export const HANDOFF_LINES = {
   ask: "Would you like me to connect you with a member of our team?",
   unable:
     "I'm unable to connect you right now, but I've saved your enquiry. My team will get back to you.",
-  declined: "No problem. I've saved your enquiry, and my team will get back to you.",
+  // The caller said no to the team: nothing is promised and no callback task is made.
+  declined: "No problem. I've saved your enquiry for the team.",
+  // Said before a blind transfer, because after it the agent is off the call: if the team is busy
+  // or does not answer, this is the last thing the caller heard from us.
+  connecting:
+    "I've saved your enquiry. I'm connecting you to a member of our team now. If nobody is free to take the call, my team will get back to you.",
+  savedOnly: "I've saved your enquiry for the team.",
 } as const;
 
+/**
+ * "Get back to you" only when the reply says followup_queued (the team was notified,
+ * handoff-followup.server.ts); "saved" only when saved.
+ */
 export const SAVE_ENQUIRY_TEMPLATE =
-  '{% if ok and transfer == "start" %}CONNECT NOW{% if not saved %} (the enquiry could not be saved){% endif %}: say you are connecting them to a member of the team, then call tool:call_transfer. If the transfer fails or the call comes back to you, call tool:save_enquiry again with consent accepted and transfer_status failed.' +
-  `{% elif ok and saved and transfer_outcome == "failed" %}SAVED, TRANSFER FAILED: say exactly: ${HANDOFF_LINES.unable}` +
-  `{% elif ok and saved and consent == "declined" %}SAVED: say exactly: ${HANDOFF_LINES.declined}` +
-  `{% elif ok and saved %}SAVED, NOT CONNECTED: say exactly: ${HANDOFF_LINES.unable}` +
+  `{% if ok and transfer == "start" %}CONNECT NOW: {% if saved and followup_queued %}say exactly: ${HANDOFF_LINES.connecting}{% else %}say only that you are connecting them to a member of the team. Do not say the enquiry is saved or that anyone will get back to them{% endif %}. Then call tool:call_transfer. If the transfer fails or the call comes back to you, call tool:save_enquiry again with consent accepted and transfer_status failed.` +
+  `{% elif ok and saved and consent == "declined" %}SAVED, DECLINED: say exactly: ${HANDOFF_LINES.declined} Do not say anyone will call them or get back to them. If they ask to be called back, follow "Callback request" if you have it; otherwise give the business phone number from the business facts.` +
+  `{% elif ok and saved and followup_queued and transfer_outcome == "failed" %}SAVED, TRANSFER FAILED: say exactly: ${HANDOFF_LINES.unable}` +
+  `{% elif ok and saved and followup_queued %}SAVED, NOT CONNECTED: say exactly: ${HANDOFF_LINES.unable}` +
+  `{% elif ok and saved %}SAVED, NO FOLLOW-UP: say exactly: ${HANDOFF_LINES.savedOnly} Do not say anyone will get back to them. Give the business phone number from the business facts.` +
   "{% else %}NOT SAVED: the enquiry could not be saved. Do not say it is saved or that anyone will get back to them. Apologise and give the business phone number from the business facts.{% endif %}";
 
 /**

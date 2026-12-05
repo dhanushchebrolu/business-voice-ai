@@ -86,7 +86,7 @@ test("a tampered release is refused and none of its code is run", () => {
     const tampered = io({
       repin,
       edits: {
-        "docs/gate-outbound-execute-20261216090000.sql": swap(
+        "docs/gate-outbound-execute-20261217090000.sql": swap(
           "'7678069749886157684'",
           "'1111111111111111111'",
         ),
@@ -177,7 +177,7 @@ test("a rollback is allowed only to a commit with the release and unchanged safe
 test("what runs: the generator, both fallbacks and every safety test", () => {
   const stale = release(
     {
-      "supabase/migrations/20261216090000_handoff_transfer_destination.sql": (t) => `${t}\n-- x`,
+      "supabase/migrations/20261217090000_handoff_transfer_fallback.sql": (t) => `${t}\n-- x`,
     },
     { repin: true },
   );
