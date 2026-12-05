@@ -3078,6 +3078,71 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     assert.ok(!JSON.stringify(detail).includes("9811111111"), "the number itself is not stored");
   });
 
+  test("caller-ID matrix: a verified number transfers every caller who consents; unverified only test callers", async () => {
+    // Registered test caller, ordinary callers (mobile, landline, international), withheld ids.
+    const callers: [string, string, boolean][] = [
+      ["registered", "07900690030", true],
+      ["unregistered mobile", "+919876543210", false],
+      ["unregistered landline", "04023456789", false],
+      ["international", "+6591234567", false],
+      ["withheld (empty)", "", false],
+      ["withheld (anonymous)", "anonymous", false],
+    ];
+    testCallerOn(ORG_SMILE, "+917900690030");
+    let n = 0;
+    for (const verified of [true, false]) {
+      transferOn(ORG_SMILE, SMILE_TEAM, verified ? null : "+919800000000");
+      for (const [name, caller_number, isTest] of callers)
+        for (const consent of ["accepted", "declined"]) {
+          const id = `20261205/m-${n++}`;
+          const before = leads().length;
+          const r = await call(
+            "tools/save_enquiry",
+            tokens[ORG_SMILE]!,
+            enquiry({ interaction_id: id, caller_number, consent }),
+          );
+          const label = `${name}, ${verified ? "verified" : "unverified"}, ${consent}`;
+          assert.equal(r.status, 200, label);
+          assert.equal(r.body["saved"], true, label);
+          const transfers = consent === "accepted" && (verified || isTest);
+          assert.equal(r.body["transfer"], transfers ? "start" : "none", label);
+          assert.equal(
+            r.body["transfer_number"],
+            transfers ? SMILE_TEAM : HANDOFF_NO_DESTINATION,
+            `${label}: only the tenant's own team number, never the caller's`,
+          );
+          assert.equal(leads().length, before + (isTest ? 0 : 1), `${label}: lead saved`);
+          if (!isTest) {
+            const row = leads().find((l) => l["interaction_id"] === id)!;
+            assert.equal(row["organization_id"], ORG_SMILE, label);
+            assert.equal(row["handoff_consent"], consent, label);
+            assert.equal(row["transfer_outcome"], transfers ? "attempted" : "not_attempted", label);
+          } else if (transfers) {
+            const ev = (db.tables["sarvam_agent_events"] ?? []).find(
+              (e) => e["interaction_id"] === id,
+            )!;
+            assert.equal((ev["detail"] as Record<string, unknown>)["caller"], "phone", label);
+          }
+        }
+    }
+    // The other tenant saw nothing of these calls.
+    assert.ok(leads().every((l) => l["organization_id"] === ORG_SMILE));
+  });
+
+  test("a chat/eval test transfer is marked chat, so it can never verify the number", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM, "+919800000000");
+    const r = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ interaction_id: "20261205/chat-1", caller_number: "evals@sarvam.ai" }),
+    );
+    assert.equal(r.body["transfer"], "start", "chat still rehearses the transfer");
+    const ev = (db.tables["sarvam_agent_events"] ?? []).find(
+      (e) => e["interaction_id"] === "20261205/chat-1",
+    )!;
+    assert.equal((ev["detail"] as Record<string, unknown>)["caller"], "chat");
+  });
+
   test("a changed team number takes effect on the next call, and needs verifying again", async () => {
     transferOn(ORG_SMILE, SMILE_TEAM);
     const before = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());

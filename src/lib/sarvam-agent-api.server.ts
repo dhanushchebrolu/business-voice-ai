@@ -1545,6 +1545,8 @@ export async function handleSarvamAgentRequest(
         const transferNumber = decision.transfer === "start" ? destination.number : null;
         await audit(deps, auth, "handoff", "ok", interactionId, {
           test_call: true,
+          // Only a phone test call can prove the number rings: chat never dials it.
+          caller: raw.includes("@") ? "chat" : "phone",
           consent,
           transfer_outcome: decision.outcome,
           ...(await evidenceOf(transferNumber, destination.verified)),

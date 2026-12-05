@@ -150,6 +150,11 @@ Plus an index for the follow-up list.
    - and either the number is **verified**, or the caller is one of the agent's test caller
      numbers.
 
+   Once the number is verified, **every** consenting caller is transferred, whatever their caller
+   id: unregistered, international and withheld ids included. The test caller list matters only
+   while the number is unverified, as the way to make the verifying test call. The destination is
+   always the tenant's own saved number, never a number from the call.
+
    Otherwise the caller hears the saved-enquiry line. Events store a sha-256 of the destination,
    never the number.
 
@@ -168,6 +173,10 @@ Plus an index for the follow-up list.
      transferred call.
    - The owner ticks "we answered" and confirms. ClickAI then checks Sarvam's record of that test
      call for `end_reason = CALL_TRANSFER` and stores `transfer_verified_number`.
+   - Only a **phone** test call counts (event `detail.caller = "phone"`). Sarvam chat and eval
+     sessions (an e-mail caller id) still rehearse the transfer but are marked `chat`, so they never
+     show as "Test transfer found" and never mask a real phone test. Events written before this
+     marker existed do not count: make a new phone test call.
    - A changed number is unverified again, automatically.
 4. **Result:** `sweep.handoff_transfer_reconcile` (every 5 minutes, a week back) reads Sarvam's
    record for each `attempted` lead:

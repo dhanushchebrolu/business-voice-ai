@@ -126,6 +126,8 @@ async function latestTestTransfer(
     .in("integration_id", ids)
     .eq("kind", "handoff")
     .eq("detail->>test_call", "true")
+    // Chat/eval tests (and events written before this marker existed) never dial the number.
+    .eq("detail->>caller", "phone")
     .eq("detail->>transfer", "start")
     .eq("detail->>destination_sha", await destinationSha(number))
     .gt("created_at", new Date(now.getTime() - TEST_TRANSFER_MAX_AGE_MS).toISOString())

@@ -142,6 +142,7 @@ async function testTransfer(number: string, ageMs: number, over: Row = {}) {
     created_at: new Date(NOW.getTime() - ageMs).toISOString(),
     detail: {
       test_call: true,
+      caller: "phone",
       transfer: "start",
       destination_sha: await destinationSha(number),
       destination_verified: false,
@@ -340,6 +341,44 @@ describe("verifying the number", () => {
     callTransfer(
       await testTransfer(TEAM, 60_000, { organization_id: OTHER_ORG, integration_id: "int-b" }),
     );
+    await assert.rejects(verifyHandoffNumber(depsFor("user-owner"), BIZ), /No test transfer/);
+    assert.equal(agentA()["transfer_verified_number"], null);
+  });
+
+  test("a chat/eval test, or an event without the phone marker, is not evidence", async () => {
+    const detail = async (caller?: string) => ({
+      detail: {
+        test_call: true,
+        ...(caller ? { caller } : {}),
+        transfer: "start",
+        destination_sha: await destinationSha(TEAM),
+        destination_verified: false,
+      },
+    });
+    const phone = await testTransfer(TEAM, 120_000);
+    // Newer chat and legacy (pre-marker) events must not mask the older phone test.
+    callTransfer(await testTransfer(TEAM, 60_000, await detail("chat")));
+    callTransfer(await testTransfer(TEAM, 30_000, await detail()));
+    const read = await readHandoffSettings(depsFor("user-owner"), BIZ);
+    assert.equal(read.pendingTest?.interactionId, phone, "the card shows only the phone test");
+    callTransfer(phone);
+    const ok = await verifyHandoffNumber(depsFor("user-owner"), BIZ);
+    assert.equal(ok.verified, true);
+    assert.equal(agentA()["transfer_verification_interaction_id"], phone);
+  });
+
+  test("with only chat/eval tests the number cannot be verified", async () => {
+    callTransfer(
+      await testTransfer(TEAM, 60_000, {
+        detail: {
+          test_call: true,
+          caller: "chat",
+          transfer: "start",
+          destination_sha: await destinationSha(TEAM),
+        },
+      }),
+    );
+    assert.equal((await readHandoffSettings(depsFor("user-owner"), BIZ)).pendingTest, null);
     await assert.rejects(verifyHandoffNumber(depsFor("user-owner"), BIZ), /No test transfer/);
     assert.equal(agentA()["transfer_verified_number"], null);
   });
