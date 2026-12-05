@@ -15,9 +15,9 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** Latest migration in production before this release. */
-export const APPLIED = "20261215090000";
+export const APPLIED = "20261216090000";
 const NAMES = {
-  20261216090000: "handoff_transfer_destination",
+  20261217090000: "handoff_transfer_fallback",
 };
 /** The release's migrations, in the order they are applied. */
 export const PENDING = Object.keys(NAMES).sort();
@@ -28,7 +28,7 @@ const GENERATOR = "scripts/build-gate-outbound-package.mjs";
 const KINDS = ["execute", "verify", "rollback"];
 // The store can be applied before the deploy: the running code never reads it.
 // The order the gate asks the operator to confirm, as part of the approval phrase.
-const AFTER_DEPLOY = { 20261216090000: " BEFORE THE NEW WORKER SERVES TRAFFIC" };
+const AFTER_DEPLOY = { 20261217090000: " BEFORE THE NEW WORKER SERVES TRAFFIC" };
 const APPROVAL = "gate_outbound.operator_approval";
 const EMPTY_APPROVAL = `SELECT set_config('${APPROVAL}', '', true)`;
 

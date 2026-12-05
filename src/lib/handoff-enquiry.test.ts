@@ -121,7 +121,7 @@ describe("what the agent says comes from ClickAI's reply", () => {
     assert.equal(handoffSummary({}), null);
     assert.equal(
       handoffSummary({ handoff_at: "x", handoff_consent: "declined" }),
-      "Unanswered question · follow up",
+      "Unanswered question · caller declined a transfer",
     );
     assert.equal(
       handoffSummary({
@@ -129,11 +129,52 @@ describe("what the agent says comes from ClickAI's reply", () => {
         handoff_consent: "accepted",
         transfer_outcome: "attempted",
       }),
-      "Asked for the team · transfer started, waiting for the call record · follow up",
+      "Handoff follow-up — outcome unconfirmed · ClickAI cannot tell whether your team answered · mark Contacted if your team spoke with them",
     );
     assert.match(
       handoffSummary({ handoff_at: "x", handoff_consent: "accepted", transfer_outcome: "failed" })!,
-      /transfer failed/,
+      /transfer failed · follow up$/,
+    );
+  });
+
+  test("an unconfirmed transfer is never shown as a missed call, and the team can close it", () => {
+    const transferred = {
+      handoff_at: "x",
+      handoff_consent: "accepted",
+      transfer_outcome: "initiated",
+    };
+    const open = handoffSummary({ ...transferred, status: "new" })!;
+    assert.match(open, /^Handoff follow-up — outcome unconfirmed/);
+    assert.match(open, /cannot tell whether your team answered/);
+    assert.doesNotMatch(open, /busy|unavailable|not answered|missed|failed/i);
+    // Marked Contacted (or any later status) by the team: no follow-up prompt left.
+    for (const status of ["contacted", "qualified", "won", "lost"])
+      assert.equal(
+        handoffSummary({ ...transferred, status }),
+        "Handoff follow-up — outcome unconfirmed · ClickAI cannot tell whether your team answered",
+      );
+    assert.equal(
+      handoffSummary({ handoff_at: "x", handoff_consent: "declined", status: "contacted" }),
+      "Unanswered question · caller declined a transfer",
+    );
+    // Declined, then asked for a callback themselves: a callback task until the team closes it.
+    const asked = {
+      handoff_at: "x",
+      handoff_consent: "declined",
+      asked_about: "callback_requested",
+    };
+    assert.equal(
+      handoffSummary({ ...asked, status: "new" }),
+      "Unanswered question · declined a transfer, asked for a callback · call back",
+    );
+    assert.equal(
+      handoffSummary({ ...asked, status: "contacted" }),
+      "Unanswered question · declined a transfer, asked for a callback",
+    );
+    // Sarvam reported the team answered: nothing to follow up.
+    assert.equal(
+      handoffSummary({ ...transferred, transfer_outcome: "connected", status: "new" }),
+      "Asked for the team · connected to the team",
     );
   });
 });

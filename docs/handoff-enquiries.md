@@ -16,7 +16,8 @@ caller asks for a person):
 1. It says it cannot confirm that, and asks: "Would you like me to connect you with a member of our team?"
 2. On the answer it calls `save_enquiry` (consent `accepted` or `declined`). ClickAI **saves the
    enquiry first**, then replies with what to say:
-   - declined: "No problem. I've saved your enquiry, and my team will get back to you."
+   - declined: "No problem. I've saved your enquiry for the team." (no callback promise; see
+     "Failed-transfer fallback")
    - accepted, transfer possible: `CONNECT NOW`. The agent says it is connecting them and calls
      the platform `call_transfer`. If the transfer fails or the call comes back, it calls
      `save_enquiry` again with `transfer_status: failed` and says the "unable" line.
@@ -198,6 +199,89 @@ Plus an index for the follow-up list.
 - **Two replies for one call at once:** if Sarvam acts on both replies of a duplicate pair and
   keeps the refused one last, the started transfer dials `none` and fails; the caller can ask
   again and the retry is counted. Fail closed: never a second transfer, sometimes none.
+
+## Failed-transfer fallback (2026-12-05, branch `feature/handoff-transfer-fallback`)
+
+### What the platform supports (investigated read-only, 2026-12-05)
+
+- **The agent cannot speak after a blind transfer.** Live traces on VAA-000005 (`aw1b1851`,
+  `aw1bb4e2`): when `call_transfer` runs, Sarvam ends the interaction (`interaction_end_reason
+call_transfer`, `break_chat_agent_loop: true`, websocket 1006). Nothing comes back to the agent if
+  the team is busy, does not answer or rejects the call.
+- **`call_transfer_config`** (agent-config schema) has only `type` (`blind` | `warm`),
+  `destination`, `sip_headers` and `post_dial_digits`. **No ring timeout, no fallback number, no
+  on-failure action.** Sarvam's call-transfer page documents none either, and does not describe
+  `warm` at all. For custom SIP it names a "bridged transfer" mode available only through the Sarvam
+  team.
+- **No transfer outcome reaches ClickAI.** The inbound webhook payload carries no transfer field;
+  the analytics row has `end_reason CALL_TRANSFER` and no transferred-leg status (two real transfers
+  checked). Sarvam's docs say the leg status is captured but name no field or values.
+- **Ring timeout: not configurable.** No Sarvam field exists, so ClickAI adds no tenant setting:
+  a setting that changes nothing would mislead the owner. Revisit if Sarvam adds one.
+
+So BUSY / NO_ANSWER / REJECTED / TRANSFER_FAILED cannot be told apart today. The mapper
+(`providerTransferOutcome`) recognises them (`busy`, `unanswered`, `rejected`, `failed`) **only**
+when Sarvam's record carries a leg status; otherwise a transferred call stays `initiated`.
+
+### What ClickAI does (safety net before the transfer)
+
+1. `save_enquiry` saves the enquiry once on the call's lead (unchanged, idempotent).
+2. Then, before the reply, unless the caller declined (see below), `queueHandoffFollowUp` (`handoff-followup.server.ts`) writes one in-app
+   notification (`notifications.kind = handoff_enquiry`, workspace from the agent's token) with the
+   caller's own number and question, and `dedupe_key = handoff:<lead id>`. The unique index
+   `(organization_id, dedupe_key)` makes it once only: of concurrent requests on the same call
+   exactly one row commits; the others get a unique violation, which PostgreSQL raises only after
+   that row has committed, so "already there" is treated as queued. Any other write error means
+   not queued. Repeats, duplicates, failure reports and retries never notify again.
+3. The reply carries `followup_queued`. The agent says the team will get back **only** when it is
+   true:
+   - transfer starting and queued: _"I've saved your enquiry. I'm connecting you to a member of our
+     team now. If nobody is free to take the call, my team will get back to you."_, then
+     `call_transfer`. This is the last thing the caller hears from the agent if the team is busy
+     or does not answer.
+   - transfer starting, not queued: only "connecting you", no promise.
+   - not transferred / failure reported, queued: the existing lines.
+   - declined: "No problem. I've saved your enquiry for the team." Never a callback promise,
+     whatever `followup_queued` says; if the caller then asks to be called back, the agent uses
+     "Callback request" (or gives the business phone).
+   - saved, not queued: _"I've saved your enquiry for the team."_ and the business phone, no promise.
+4. Test calls save and notify nothing (unchanged); their reply says `followup_queued: true` so the
+   tester hears the real line.
+
+The enquiry is in the leads list (status `new`) with the one-line handoff summary, which is the
+team's follow-up queue. Email is not sent: Resend is not configured in production.
+
+**A transfer the team answered is not a callback task.** ClickAI cannot see whether the team
+answered, so the notification and the lead say so instead of asking for a callback:
+
+- Transfer started: notification "Handoff follow-up — outcome unconfirmed". The body says ClickAI
+  cannot currently tell whether the team answered: if the team already spoke with the caller,
+  mark the enquiry Contacted in Leads, otherwise call back. The lead's line reads "Handoff
+  follow-up — outcome unconfirmed · ClickAI cannot tell whether your team answered · mark
+  Contacted if your team spoke with them".
+- Caller said yes but no transfer was possible (transfer off, no destination, failure reported
+  first): "Handoff follow-up — not connected", call back, then mark Contacted.
+- Caller declined: the enquiry and the declined consent are saved, and **no follow-up is created**
+  (no notification, the lead line reads "Unanswered question · caller declined a transfer", no
+  prompt). Only if the caller asks for a callback on the same call (`request_callback`, before or
+  after declining) does it become one: "Handoff follow-up — callback requested", the lead's
+  `asked_about` set to `callback_requested` and its line "… declined a transfer, asked for a
+  callback · call back". Still once per lead.
+- The team closes either by changing the lead's status from `new` (Contacted, or any later
+  status); the prompt then disappears from the line. If Sarvam ever reports `connected`, no
+  prompt is shown.
+- Every notification ends "ClickAI will not call or message them itself." Nothing in ClickAI acts
+  on these notifications or leads: no automatic callback, call or message to the caller.
+- The `notifications` table has no in-app screen yet; the Leads page is where the team sees and
+  closes the follow-up.
+
+### What remains outside ClickAI's control
+
+- What the caller hears when the team is busy or does not answer (busy tone, silence, hang-up) is
+  decided by Sarvam/Vobiz. Asked in the open Sarvam support ticket (kept outside the repository).
+- An agent returning to the caller after a failed transfer needs Sarvam to support it (warm or
+  bridged transfer with a fallback). The existing `transfer_status failed` path already handles it
+  if Sarvam ever hands the call back.
 
 ## Rollout
 

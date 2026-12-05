@@ -591,6 +591,63 @@ GATES[20261216090000] = {
   },
 };
 
+// Failed-transfer fallback (docs/handoff-enquiries.md): the once-only notification key and the
+// 'rejected' outcome. Additive: the old Worker never writes dedupe_key, and the widened outcome
+// list is a superset. A new Worker before it only queues no follow-up (and promises none).
+const NOTIF_KEY_IDX = "notifications_org_dedupe_key_uidx";
+const leadsOutcome = `pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'leads_transfer_outcome_check' AND conrelid = 'public.leads'::regclass))`;
+GATES[20261217090000] = {
+  name: "handoff_transfer_fallback",
+  previous: "20261216090000",
+  rollback: "docs/production-rollback-20261217090000-handoff-transfer-fallback.sql",
+  extraTables: [...SETUP_TABLES, "leads", "notifications"],
+  outboundPrecondition: false,
+  approval: true,
+  approvalNote: " BEFORE THE NEW WORKER SERVES TRAFFIC",
+  absent: `${noCols("notifications", ["dedupe_key"])}
+     AND to_regclass('public.${NOTIF_KEY_IDX}') IS NULL
+     AND ${leadsOutcome} NOT LIKE '%rejected%'`,
+  present: `${cols("notifications", ["dedupe_key"])} = 'dedupe_key:text:YES:-'
+     AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notifications_dedupe_key_check' AND conrelid = 'public.notifications'::regclass AND convalidated)
+     AND ${idxDef(NOTIF_KEY_IDX)} = 'CREATE UNIQUE INDEX ${NOTIF_KEY_IDX} ON public.notifications USING btree (organization_id, dedupe_key) WHERE (dedupe_key IS NOT NULL)'
+     AND ${leadsOutcome} LIKE '%''rejected''%'
+     AND ${leadsOutcome} LIKE '%''not_transferred''%'`,
+  newColumns: { notifications: ["dedupe_key"] },
+  // The rollback maps 'rejected' (unknown to the older list) to 'failed'; trg_leads_updated sets
+  // those rows' updated_at to now(). Any other change to leads or notifications is refused.
+  rollbackRemap: {
+    leads: {
+      transfer_outcome: `CASE WHEN x.transfer_outcome = 'rejected' THEN 'failed' ELSE x.transfer_outcome END`,
+      updated_at: `CASE WHEN x.transfer_outcome = 'rejected' THEN now() ELSE x.updated_at END`,
+    },
+  },
+  strictRollback: {
+    schema: `(SELECT 'schema:' || md5(concat_ws('#',
+      (SELECT string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, ''), ',' ORDER BY table_name, column_name)
+         FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('leads', 'notifications')
+          AND NOT (table_name = 'notifications' AND column_name = 'dedupe_key')),
+      (SELECT string_agg(conrelid::regclass::text || '.' || conname || ':' || pg_get_constraintdef(oid), ',' ORDER BY conrelid::regclass::text, conname)
+         FROM pg_constraint WHERE conrelid IN ('public.leads'::regclass, 'public.notifications'::regclass)
+          AND conname NOT IN ('leads_transfer_outcome_check', 'notifications_dedupe_key_check')
+          AND contype <> 'n'),  -- PostgreSQL 18 NOT NULL entries; nullability is in the column list above
+      (SELECT string_agg(pg_get_indexdef(indexrelid), ',' ORDER BY pg_get_indexdef(indexrelid))
+         FROM pg_index WHERE indrelid IN ('public.leads'::regclass, 'public.notifications'::regclass)
+          AND indexrelid::regclass::text <> '${NOTIF_KEY_IDX}'),
+      (SELECT string_agg(tablename || ':' || policyname || ':' || cmd || ':' || coalesce(qual, '') || ':' || coalesce(with_check, ''), ',' ORDER BY tablename, policyname)
+         FROM pg_policies WHERE schemaname = 'public' AND tablename IN ('leads', 'notifications')),
+      (SELECT string_agg(tgrelid::regclass::text || ':' || tgname || ':' || pg_get_triggerdef(oid), ',' ORDER BY tgrelid::regclass::text, tgname)
+         FROM pg_trigger WHERE tgrelid IN ('public.leads'::regclass, 'public.notifications'::regclass) AND NOT tgisinternal),
+      (SELECT string_agg(oid::regclass::text || ':' || coalesce(relacl::text, '') || ':' || relrowsecurity, ',' ORDER BY oid::regclass::text)
+         FROM pg_class WHERE oid IN ('public.leads'::regclass, 'public.notifications'::regclass)))))`,
+    drops: `json_build_object(
+      'leads_remapped', (SELECT count(*) FROM public.leads WHERE transfer_outcome = 'rejected'),
+      'notifications_with_key', (SELECT count(*) FROM public.notifications WHERE dedupe_key IS NOT NULL))::text`,
+    restored: `${leadsOutcome} NOT LIKE '%rejected%'
+     AND ${leadsOutcome} LIKE '%''not_transferred''%'
+     AND NOT EXISTS (SELECT 1 FROM public.leads WHERE transfer_outcome = 'rejected')`,
+  },
+};
+
 const VERSION = process.argv[2];
 const gate = GATES[VERSION];
 if (!gate) throw new Error(`no gate described for ${VERSION}`);

@@ -306,7 +306,7 @@ function handoff(can: Can): string {
     "- As soon as they answer, call tool:save_enquiry with their question in their own words, why you could not answer it, and consent accepted (yes) or declined (no). Do not ask for anything else first.",
     "- Then say what its reply tells you to say, in their language, and nothing more about it.",
     can.transfer
-      ? "- Reply CONNECT NOW: say you are connecting them to a member of the team, then call tool:call_transfer. If the transfer fails or the call comes back to you, call tool:save_enquiry again with consent accepted and transfer_status failed, and say what that reply tells you."
+      ? "- Reply CONNECT NOW: say what it tells you to say, then call tool:call_transfer. If the transfer fails or the call comes back to you, call tool:save_enquiry again with consent accepted and transfer_status failed, and say what that reply tells you."
       : null,
     "- Never say they are connected, that someone will answer, or that the enquiry is saved unless the reply said so.",
     "- Then ask if there is anything else, and close.",

@@ -56,6 +56,17 @@ class FakeDb {
             )
           )
             return { data: null, error: { code: "23505", message: "duplicate key" } };
+          // notifications_org_dedupe_key_uidx (20261217090000).
+          if (
+            table === "notifications" &&
+            r["dedupe_key"] &&
+            rows().some(
+              (e) =>
+                e["organization_id"] === r["organization_id"] &&
+                e["dedupe_key"] === r["dedupe_key"],
+            )
+          )
+            return { data: null, error: { code: "23505", message: "duplicate key" } };
           // Primary key, as in PostgreSQL.
           if (r["id"] && rows().some((e) => e["id"] === r["id"]))
             return { data: null, error: { code: "23505", message: "duplicate key" } };
@@ -2188,6 +2199,185 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     assert.ok(row["handoff_at"]);
   });
 
+  const notes = (org: string) =>
+    (db.tables["notifications"] ?? []).filter((n) => n["organization_id"] === org);
+
+  test("fallback: before the transfer starts, the follow-up is queued for the tenant only", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    assert.equal(r.body["transfer"], "start");
+    assert.equal(r.body["followup_queued"], true);
+    assert.equal(notes(ORG_SMILE).length, 1);
+    assert.equal(notes(ORG_ABC).length, 0, "never another tenant's notification");
+    const n = notes(ORG_SMILE)[0]!;
+    assert.equal(n["kind"], "handoff_enquiry");
+    assert.match(String(n["body"]), /\+917900690030/, "the original caller number");
+    assert.match(String(n["body"]), /Do you deliver at home\?/);
+    assert.ok(!String(n["body"]).includes("9811111111"), "never the team number");
+    const lead = leads()[0]!;
+    assert.equal(n["dedupe_key"], `handoff:${lead["id"]}`, "one per lead");
+    assert.equal(lead["organization_id"], ORG_SMILE);
+  });
+
+  test("fallback: duplicates, a failure report and a retry never duplicate the enquiry or the notification", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const first = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ transfer_attempt: "0" }),
+    );
+    // Sarvam retries the same request: no second transfer.
+    const dup = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ transfer_attempt: "0" }),
+    );
+    const failed = await call(
+      "tools/save_enquiry",
+      tokens[ORG_SMILE]!,
+      enquiry({ question: "", transfer_status: "failed", transfer_attempt: "1" }),
+    );
+    assert.equal(first.body["transfer"], "start");
+    assert.equal(dup.body["transfer"], "none", "no repeated transfer");
+    assert.equal(failed.body["transfer_outcome"], "failed");
+    assert.equal(failed.body["followup_queued"], true, "the caller may be told the team will call");
+    assert.equal(leads().length, 1);
+    assert.equal(leads()[0]!["transfer_attempts"], 1);
+    assert.equal(notes(ORG_SMILE).length, 1);
+  });
+
+  test("fallback: the notification cannot be written: enquiry kept, transfer still offered, no promise", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const orig = db.from;
+    db.from = ((t: string) => {
+      const b = orig(t) as unknown as Record<string, unknown>;
+      if (t === "notifications")
+        b["insert"] = () => ({
+          then: (ok: (v: unknown) => void) =>
+            ok({ data: null, error: { code: "57014", message: "statement timeout" } }),
+        });
+      return b;
+    }) as typeof db.from;
+    const r = await call("tools/save_enquiry", tokens[ORG_SMILE]!, enquiry());
+    db.from = orig;
+    assert.equal(r.body["saved"], true);
+    assert.equal(r.body["followup_queued"], false);
+    assert.equal(r.body["transfer"], "start");
+    assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?");
+    assert.equal(notes(ORG_SMILE).length, 0);
+    assert.equal((handoffEvents().at(-1)!["detail"] as Row)["followup_queued"], false);
+  });
+
+  const save = (org: string, over: Record<string, unknown> = {}) =>
+    call("tools/save_enquiry", tokens[org]!, enquiry(over));
+  const callback = (org: string, over: Record<string, unknown> = {}) =>
+    call("tools/request_callback", tokens[org]!, {
+      interaction_id: "20261204/h-1",
+      caller_number: "07900690030",
+      customer_name: "Dhanush",
+      ...over,
+    });
+  const titles = (org: string) => notes(org).map((n) => n["title"]);
+
+  test("fallback case 1: consent and transfer attempted: one outcome-unconfirmed follow-up, even concurrently", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const rs = await Promise.all([save(ORG_SMILE), save(ORG_SMILE), save(ORG_SMILE)]);
+    assert.equal(rs.filter((r) => r.body["transfer"] === "start").length >= 1, true);
+    for (const r of rs) assert.equal(r.body["followup_queued"], true, "each may say it");
+    assert.deepEqual(titles(ORG_SMILE), ["Handoff follow-up — outcome unconfirmed"]);
+    assert.equal(leads().length, 1);
+    assert.equal(notes(ORG_ABC).length, 0);
+  });
+
+  test("fallback case 2: consent but no transfer possible: one not-connected follow-up, even concurrently", async () => {
+    // Transfer is off for this business: the caller said yes, the call cannot be connected.
+    const rs = await Promise.all([save(ORG_SMILE), save(ORG_SMILE)]);
+    for (const r of rs) {
+      assert.equal(r.body["transfer"], "none");
+      assert.equal(r.body["followup_queued"], true);
+    }
+    assert.deepEqual(titles(ORG_SMILE), ["Handoff follow-up — not connected"]);
+    assert.match(String(notes(ORG_SMILE)[0]!["body"]), /Call them back/);
+    // A transfer that started and then failed: still the one follow-up from before the transfer.
+    transferOn(ORG_ABC, ABC_TEAM);
+    await save(ORG_ABC, { transfer_attempt: "0" });
+    const failed = await save(ORG_ABC, {
+      question: "",
+      transfer_status: "failed",
+      transfer_attempt: "1",
+    });
+    assert.equal(failed.body["followup_queued"], true);
+    assert.equal(notes(ORG_ABC).length, 1);
+  });
+
+  test("fallback case 3: declined: enquiry and consent saved, no follow-up, no promise", async () => {
+    transferOn(ORG_SMILE, SMILE_TEAM);
+    const rs = await Promise.all([
+      save(ORG_SMILE, { consent: "no" }),
+      save(ORG_SMILE, { consent: "no" }),
+    ]);
+    for (const r of rs) {
+      assert.equal(r.body["saved"], true);
+      assert.equal(r.body["transfer"], "none");
+      assert.equal(r.body["followup_queued"], false);
+    }
+    assert.equal(leads().length, 1);
+    assert.equal(leads()[0]!["handoff_consent"], "declined");
+    assert.equal(leads()[0]!["enquiry_question"], "Do you deliver at home?");
+    assert.equal(notes(ORG_SMILE).length, 0, "no callback task");
+    assert.equal(
+      handoffSummary(leads()[0] as never),
+      "Unanswered question · caller declined a transfer",
+    );
+  });
+
+  test("fallback case 3b: declined, then the caller asks for a callback: one callback follow-up", async () => {
+    await save(ORG_SMILE, { consent: "no" });
+    assert.equal(notes(ORG_SMILE).length, 0);
+    const rs = await Promise.all([callback(ORG_SMILE), callback(ORG_SMILE)]);
+    for (const r of rs) assert.equal(r.body["recorded"], true);
+    await callback(ORG_SMILE);
+    assert.deepEqual(titles(ORG_SMILE), ["Handoff follow-up — callback requested"]);
+    assert.match(
+      String(notes(ORG_SMILE)[0]!["body"]),
+      /declined being connected .* asked to be called back/,
+    );
+    assert.equal(leads().length, 1);
+    assert.equal(leads()[0]!["handoff_consent"], "declined", "the declined consent is kept");
+    assert.equal(
+      handoffSummary(leads()[0] as never),
+      "Unanswered question · declined a transfer, asked for a callback · call back",
+    );
+    assert.equal(notes(ORG_ABC).length, 0, "never another tenant's");
+  });
+
+  test("fallback case 3c: callback asked for first, then the handoff declined: one callback follow-up", async () => {
+    assert.equal((await callback(ORG_SMILE)).body["recorded"], true);
+    assert.equal(notes(ORG_SMILE).length, 0, "a plain callback is not a handoff follow-up");
+    await Promise.all([save(ORG_SMILE, { consent: "no" }), save(ORG_SMILE, { consent: "no" })]);
+    assert.deepEqual(titles(ORG_SMILE), ["Handoff follow-up — callback requested"]);
+    assert.equal(leads()[0]!["handoff_consent"], "declined");
+  });
+
+  test("fallback: a callback on another call, or in another business, never marks a declined lead", async () => {
+    await save(ORG_SMILE, { consent: "no" });
+    await callback(ORG_SMILE, { interaction_id: "20261204/other" });
+    await callback(ORG_ABC);
+    assert.equal(notes(ORG_SMILE).length, 0);
+    assert.equal(notes(ORG_ABC).length, 0);
+    const declined = leads().find((l) => l["handoff_consent"] === "declined")!;
+    assert.equal(declined["asked_about"] === "callback_requested", false);
+  });
+
+  test("fallback: test calls queue nothing", async () => {
+    testCallerOn(ORG_ABC, "+917900690030");
+    transferOn(ORG_ABC, ABC_TEAM);
+    const test = await call("tools/save_enquiry", tokens[ORG_ABC]!, enquiry());
+    assert.equal(test.body["test_call"], true);
+    assert.equal(notes(ORG_ABC).length, 0);
+    assert.equal(leads().filter((l) => l["organization_id"] === ORG_ABC).length, 0);
+  });
+
   /**
    * Breaks only the transfer destination lookup (the agent_configs select naming the verified
    * number): "missing_column" is the database before 20261216090000, "throw" a dropped connection.
@@ -2236,6 +2426,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
         transfer: "none",
         transfer_outcome: "not_attempted",
         transfer_number: HANDOFF_NO_DESTINATION,
+        followup_queued: true,
         transfer_attempt: "0",
       });
       assert.equal(broken.seen.reads, 1);
@@ -2432,7 +2623,7 @@ describe("universal human handoff and unanswered enquiries (save_enquiry)", () =
     assert.equal(lead()["transfer_attempts"], 2);
     assert.equal(
       handoffSummary(lead() as never),
-      "Asked for the team · transferred, answer not reported · 1 earlier transfer failed · follow up",
+      "Handoff follow-up — outcome unconfirmed · ClickAI cannot tell whether your team answered · 1 earlier transfer failed · mark Contacted if your team spoke with them",
     );
   });
 
